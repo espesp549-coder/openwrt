@@ -1,2 +1,1 @@
-obj-m := xlite_gro.o
-ccflags-y := -Wall -Wextra
+obj-m := hello.o

@@ -1,0 +1,21 @@
+#!/bin/bash
+# usage: run_qemu.sh <zImage> <rootfs.ext4> <serial.log> [timeout]
+# MACHINE=virt (default) or vexpress (brief's fallback, needs DTB=...).
+set -uo pipefail
+K=$1; IMG=$2; LOG=$3; TO=${4:-90m}
+APPEND="console=ttyAMA0 root=/dev/vda rw rootwait panic=5 oops=panic init=/opt/g5/init.sh"
+if [ "${MACHINE:-virt}" = virt ]; then
+  M=(-M virt,highmem=off -cpu "${CPU:-cortex-a7}")
+else
+  M=(-M vexpress-a15 -cpu cortex-a15 -dtb "$DTB")
+fi
+qemu-system-arm --version | head -1
+echo "G5 QEMU: MACHINE=${MACHINE:-virt} CPU=${CPU:-cortex-a7}" | tee "$LOG.machine"
+timeout "$TO" qemu-system-arm "${M[@]}" -smp 1 -m 512 -nographic -no-reboot \
+  -kernel "$K" -append "$APPEND" \
+  -drive if=none,file="$IMG",format=raw,id=d0 -device virtio-blk-device,drive=d0 </dev/null 2>&1 | tee "$LOG"
+rc=${PIPESTATUS[0]}
+echo "qemu exit code: $rc"
+[ $rc = 124 ] && { echo "FAIL: QEMU timed out after $TO (log kept)"; exit 1; }
+grep -q '=== G5 END ===' "$LOG" || { echo "FAIL: no G5 END marker in serial log"; exit 1; }
+exit 0
