@@ -67,7 +67,7 @@ KR=$(make -s ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= kernelrelease); echo "k
 echo "== build vmlinux"
 make ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
   KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP='Fri Oct 12 12:15:16 PDT 2018' \
-  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { tail -80 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
+  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { echo "== first errors"; grep -n -m 20 -E "error:|Error [0-9]|No such file|not found|warnings being treated|\*\*\*" $OUT/build.log; tail -30 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
 cp System.map $OUT/System.map
 strings vmlinux | grep -m1 '^Linux version' | tee $OUT/banner.txt
 
