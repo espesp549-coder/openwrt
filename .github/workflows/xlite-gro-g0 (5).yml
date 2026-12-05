@@ -1,0 +1,51 @@
+# Gate G0 only: is the Netgear GPL kernel the exact kernel of the device?
+# The four G0 files (devinfo.txt, kallsyms.txt, build.sh, compare.py) sit in the
+# repository root; the first step copies them to g0/, where build.sh expects them.
+name: xlite-gro G0
+on:
+  workflow_dispatch:
+    inputs:
+      gpl_url:
+        description: GPL archive URL
+        default: https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_12.06.03.00-opensourcefiles.tgz
+      src_path:
+        description: "absolute path for the kernel tree; default = the __FILE__ prefix read from the device boot image (12.06.03); empty = where it unpacks"
+        default: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work-shared/mdm9650/kernel-source
+      irf_mtime:
+        description: "seconds for the default initramfs cpio mtime; default = the value read from the device boot image; empty = banner time"
+        default: "1539371542"
+      out_path:
+        description: "absolute O= build directory"
+        default: /work/out
+      toolchain:
+        description: "fsf-4.9.2 (builds GNU gcc 4.9.2, matches the device banner) | linaro-14.11 | linaro-15.01 | linaro-2017.01"
+        default: fsf-4.9.2
+jobs:
+  g0:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Put the G0 files in g0/
+        run: |
+          mkdir -p g0
+          for f in devinfo.txt kallsyms.txt build.sh compare.py; do
+            test -s "$f" || { echo "missing $f in repo root"; exit 1; }
+            cp "$f" g0/
+          done
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
+      - name: G0 build and compare (in ubuntu:18.04, old enough for a 3.18 tree)
+        run: |
+          docker run --rm -v "$PWD":/w -w /w \
+            -e GPL_URL="${{ github.event.inputs.gpl_url }}" -e TOOLCHAIN="${{ github.event.inputs.toolchain }}" -e SRC_PATH="${{ github.event.inputs.src_path }}" -e OUT_PATH="${{ github.event.inputs.out_path }}" -e IRF_MTIME="${{ github.event.inputs.irf_mtime }}" \
+            ubuntu:18.04 bash g0/build.sh 2>&1 | tee g0-log.txt
+          exit ${PIPESTATUS[0]}
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g0-evidence-${{ github.event.inputs.toolchain }}
+          path: |
+            g0-out/
+            g0-log.txt
