@@ -31,6 +31,36 @@ ls $KDIR | tee -a $OUT/kdir.txt
 test -d $KDIR/drivers/net/ethernet/msm/rmnet_data -o -d $KDIR/net/rmnet_data && echo "rmnet_data present" || echo "rmnet_data dir not found (check)"
 
 echo "== toolchain: $TOOLCHAIN"
+# The device banner says "gcc version 4.9.2 (GCC)": plain GNU gcc 4.9.2 (as Yocto builds it),
+# not Linaro. fsf-4.9.2 builds that compiler (C only, no libc: the kernel needs neither).
+gnu_get() { # file -> /work/src/file, from the first GNU mirror that serves it
+  for m in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org https://mirrors.kernel.org/gnu; do
+    if curl -fL --retry 2 -o /work/src/$2 "$m/$1/$2" && bzip2 -t /work/src/$2 2>/dev/null; then echo "$m/$1/$2" >> $OUT/toolchain.txt; sha256sum /work/src/$2 | tee -a $OUT/toolchain.txt; return 0; fi
+  done
+  echo "G0 STOP: no GNU mirror served $2"; exit 4
+}
+if [ "$TOOLCHAIN" = fsf-4.9.2 ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ libgmp-dev libmpfr-dev libmpc-dev >/dev/null
+  mkdir -p /work/src /work/tc; : > $OUT/toolchain.txt
+  gnu_get binutils binutils-2.25.tar.bz2
+  gnu_get gcc/gcc-4.9.2 gcc-4.9.2.tar.bz2
+  cd /work/src && tar -xjf binutils-2.25.tar.bz2 && tar -xjf gcc-4.9.2.tar.bz2
+  # Host-only fixes so gcc 4.9 builds with the newer host gcc 7. They change how the
+  # compiler itself is compiled, not the code it generates for the kernel.
+  python3 -c "import sys;p=sys.argv[1];t=open(p).read();open(p,'w').write(t.replace(\"xloc.file == '\\\\0'\",\"xloc.file[0] == '\\\\0'\"))" gcc-4.9.2/gcc/ubsan.c
+  export CFLAGS="-O2 -fgnu89-inline" CXXFLAGS="-O2 -std=gnu++98 -fpermissive"
+  mkdir -p bb && cd bb && ../binutils-2.25/configure --target=arm-linux-gnueabi --prefix=/work/tc --disable-nls --disable-werror >/work/src/bb.log 2>&1 \
+    && make -j$(nproc) MAKEINFO=true >>/work/src/bb.log 2>&1 && make install MAKEINFO=true >>/work/src/bb.log 2>&1 \
+    || { tail -40 /work/src/bb.log; cp /work/src/bb.log $OUT/; echo "G0 STOP: binutils 2.25 did not build"; exit 4; }
+  export PATH=/work/tc/bin:$PATH
+  cd /work/src && mkdir -p gb && cd gb && ../gcc-4.9.2/configure --target=arm-linux-gnueabi --prefix=/work/tc \
+    --enable-languages=c --without-headers --disable-nls --disable-shared --disable-threads --disable-multilib \
+    --disable-libssp --disable-libgomp --disable-libquadmath --disable-libatomic --disable-libitm --disable-libsanitizer \
+    --disable-werror >/work/src/gb.log 2>&1 \
+    && make -j$(nproc) all-gcc MAKEINFO=true >>/work/src/gb.log 2>&1 && make install-gcc MAKEINFO=true >>/work/src/gb.log 2>&1 \
+    || { grep -n -m 20 -E "error:|Error [0-9]" /work/src/gb.log || true; tail -40 /work/src/gb.log; cp /work/src/gb.log $OUT/; echo "G0 STOP: gcc 4.9.2 did not build"; exit 4; }
+  unset CFLAGS CXXFLAGS
+else
 # releases.linaro.org/archive now redirects to a contact page (HTML, not xz),
 # so try mirrors in order and accept only a file that really is xz.
 L=components/toolchain/binaries
@@ -38,7 +68,7 @@ case "$TOOLCHAIN" in
   linaro-14.11) P=archive/14.11/$L/arm-linux-gnueabi/gcc-linaro-4.9-2014.11-x86_64_arm-linux-gnueabi.tar.xz ;;
   linaro-15.01) P=archive/15.01/$L/arm-linux-gnueabi/gcc-linaro-4.9-2015.01-x86_64_arm-linux-gnueabi.tar.xz ;;
   linaro-2017.01) P=$L/4.9-2017.01/arm-linux-gnueabi/gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabi.tar.xz ;;
-  *) echo "unknown toolchain $TOOLCHAIN (use linaro-14.11, linaro-15.01 or linaro-2017.01)"; exit 2 ;;
+  *) echo "unknown toolchain $TOOLCHAIN (use fsf-4.9.2, linaro-14.11, linaro-15.01 or linaro-2017.01)"; exit 2 ;;
 esac
 TC=""
 for base in https://releases.linaro.org https://releases-ie.linaro.org \
@@ -50,6 +80,7 @@ done
 [ -n "$TC" ] || { echo "G0 STOP: no mirror served the $TOOLCHAIN toolchain"; exit 4; }
 echo "$TC" > $OUT/toolchain.txt; sha256sum /work/tc.tar.xz | tee -a $OUT/toolchain.txt
 mkdir -p /work/tc && tar -xf /work/tc.tar.xz -C /work/tc --strip-components=1
+fi
 set -- /work/tc/bin/*-gcc; CC_PREFIX=$1; CROSS=${CC_PREFIX%gcc}
 ${CROSS}gcc --version | sed -n 1p | tee -a $OUT/toolchain.txt
 
