@@ -1,0 +1,92 @@
+# G3: xlite_gro implementation notes
+
+## Files
+| file | what it is |
+|---|---|
+| `xlite_gro.c` (598 lines, revision 2: F1–F4 of G4-REVIEW-1) | the module |
+| `xlite_gro_fp.h` | R13 table: 44 exported functions plus 7 static functions, with their addresses taken from the device kallsyms (the same values as run E's System.map, since G0 is byte-identical) |
+| `Kbuild` | `obj-m := xlite_gro.o`, `ccflags-y := -Wall -Wextra` |
+| `module.sh` | G3 build and G4 static checks inside the G0 container |
+
+## How to run it in CI
+1. Put the `xlite_gro/` folder in the repo root.
+2. In `build.sh`, right before `echo "== compare"`, add:
+```bash
+cp -r /w/xlite_gro /work/xlite_gro_src
+bash /work/xlite_gro_src/module.sh "$KDIR" "$KO" "$CROSS" "$OUT" /w/g0/devinfo.txt | tee $OUT/module-g4.txt
+```
+- It uses the same srctree and `O=` paths, and the same compiler as the verified kernel build.
+- Steps: `modules_prepare`, then `M=/work/xlite_gro` built **twice** (the two sha256 must be equal), then the G4 checks.
+- Output goes to `g0-out/module/`.
+
+**Checks module.sh performs (G4), each a hard fail:**
+- **Warnings:** 0 in `xlite_gro.c`. Warnings from kernel headers under `-Wextra` are listed separately in `warnings-all.txt` for review. 3.18 headers have unused-parameter warnings in static inlines, so a literal "0 warnings in total" is not reachable with `-Wextra`.
+- **modinfo:**
+  - vermagic exactly `3.18.31 preempt mod_unload ARMv7 p2v8`;
+  - `license=GPL`;
+  - an empty `depends=`.
+- **No `cleanup_module`** (R2).
+- **`nm -u`:**
+  - every symbol must be in the device's exported list (R6);
+  - every function must also be in the R13 table;
+  - only data objects or compiler-emitted symbols may be in the small allow-list: `jiffies`, `init_uts_ns`, `init_net`, `kmalloc_caches`, `__stack_chk_guard`, `__stack_chk_fail`, `param_ops_*`;
+  - `__local_bh_disable_ip` must not appear.
+- **Source greps:** `GFP_KERNEL` only inside `xg_init`; the sleep/mutex/vmalloc grep is saved for review.
+
+## Design as implemented (G2 rev 2 plus the owner decisions)
+- **`xgro0`:**
+  - `alloc_netdev(0, "xgro0", NET_NAME_UNKNOWN, xg_setup)`; `type ARPHRD_NONE`, `hard_header_len 0`, `IFF_NOARP`; `ndo_start_xmit` frees the skb;
+  - registered, never brought up, never unregistered;
+  - its rx_handler is `xg_restore`.
+  - **Correction to G2 rev 2:** `register_netdevice` itself adds `NETIF_F_SOFT_FEATURES` (GSO and GRO) to `hw_features` (`dev.c` 6339–6340; `netdev_features.h` 170). That would let ethtool switch GRO off on `xgro0`. Under rtnl after registration, init therefore sets `hw_features = 0` and `wanted_features = 0` and keeps `NETIF_F_GRO` in `features`. As a result, `ethtool -k xgro0` should show GRO as on and **[fixed]**; G5 checks it.
+- **Attach only when enabled:**
+  - writing `enabled=1` takes rtnl, attaches if `ifname` exists, and otherwise the notifier attaches it on `NETDEV_REGISTER`/`CHANGENAME`;
+  - writing `enabled=0` first drains the queue through the NAPI, then runs the full detach sequence.
+    - `xg_drain` runs up to 32 passes of `local_bh_disable`, `napi_schedule`, `local_bh_enable`; each pass polls at most 64 packets.
+    - **No loss up to 32 × 64 = 2,048 queued packets.** That is more than the 2 × `max_queue` = 1,024 hard bound at the default.
+    - Anything still queued after that is dropped by detach and counted in `dropped_detach` (F2).
+  - `NETDEV_UNREGISTER` of the attached device also detaches.
+  - Detach drops queued packets and GRO-held packets (counted in `dropped_detach`) only when the device goes away.
+- **Trips and lease expiry:** they clear `divert` only. The device stays attached and the queue drains in order; the panel then writes `enabled=0` to detach.
+  - A trip fires at `max_queue` (still queued, to keep order) or at `max_poll_us`.
+  - There is a hard bound at `2 × max_queue`: beyond it, packets pass.
+- **No hrtimer.** The first queued packet calls `napi_schedule` from NET_RX softirq context.
+  - After `napi_complete`, the poll checks the queue again and schedules once more if it is not empty (F1). The queue can never be left with no NAPI pending.
+  - The lease timer is a `timer_list` (TIMER softirq), set again every 1 s while enabled.
+  - `napi_schedule` outside softirq context happens only in `xg_drain`, between `local_bh_disable` and `local_bh_enable` (R7).
+- **Recognising our own skb on its second pass:** `xg_restore` records it in `xg_restoring`, and `xg_rx` passes exactly that skb.
+  - This works in every case, including the GRO flush that `net_rx_action` does outside our poll (`dev.c` around 4700, `napi_gro_flush(n, HZ >= 1000)` when the weight is used up).
+  - An `in_poll` flag would miss that case, so it is not used.
+- **`probe_only`:**
+  - counts `rx_seen`, `probe_eligible` (TCP segments with payload that reach the flow table) and `probe_mergeable`, using a fixed 64-entry table in .bss, O(1) per packet;
+  - **the panel shows `probe_mergeable / probe_eligible`** (F3);
+  - 32-bit header fields (`saddr`, `daddr`, ports, `seq`) are read with `get_unaligned` (F4).
+  - never queues, except to keep the order while an earlier real-mode queue drains.
+- **Parameters:** `ifname` (0444), `enabled`, `probe_only`, `max_queue` (512; init refuses values outside 16–4096), `max_poll_us` (5000; at least 100), `lease_ms` (15000; at least 1000), `renew`.
+  - `enabled` can **not** be set at insmod time: the setter returns `-EAGAIN` before init has run, so `insmod … enabled=1` fails by design.
+- **Counters (0444):** `rx_seen`, `rx_diverted`, `gro_delivered`, `trips`, `lease_expired`, `attach`, `detach`, `attach_fail`, `dropped_detach`, `probe_eligible`, `probe_mergeable`.
+
+## R5: direct struct member access, listed in full for the owner
+The module is compiled against the G0-verified headers, so every offset below is the tree's own. None is hard-coded.
+- **`sk_buff`:**
+  - `skb->protocol`, `skb->data` (after `pskb_may_pull`);
+  - `skb->dev` (G1 answer 1 proves it is needed: it is set to `xgro0` and back).
+- **`iphdr` / `tcphdr` fields:** read only, after `pskb_may_pull`.
+- **`net_device`:**
+  - `dev->name` (notifier, `strcmp` with `ifname`);
+  - in `xg_setup`, our own device only: `netdev_ops`, `type`, `hard_header_len`, `addr_len`, `mtu`, `flags`, `tx_queue_len`, `features`, `hw_features`;
+  - after registration, under rtnl: `xg_dev->hw_features`, `wanted_features`, `features`;
+  - `dev_net(dev)` (inline).
+- **`init_uts_ns.name.release` / `.version`:** R13, read only.
+- **Not touched:** `napi_struct` internals; `rmnet_data0`'s features or anything else of rmnet.
+
+## Checked here, not in CI
+- `clang -fsyntax-only` with `-Wall -Wextra` for armv7a, against vanilla 3.18.31 headers plus this tree's `netdevice.h`, `skbuff.h`, `rmnet_data.h`, `include/generated` and `arch/arm/include/generated`: **0 errors**. The only warning is clang's own about the `module_init` macro, which gcc does not emit.
+- The real compile is gcc 4.9.2 in CI (module.sh).
+- Nothing has been compiled with gcc or run yet.
+
+## Open items for G5 (tests 1–13 plus C2)
+- **F5:** after a trip under sustained load, the queue keeps taking packets while it is not empty (to keep order). G5 measures the time from the trip to the first `RX_HANDLER_PASS` under bulk load, and reports it.
+- **`max_poll_us` = 5000 includes the full stack work for up to 64 packets per poll** (ip_rcv, TCP). G5 must show whether this trips under bulk load on the A7. If it does, the fix is a lower NAPI weight, not a higher limit.
+- **Attach/detach while packets flow** (test 12), **load before the device exists** (test 13), the **airplane-mode cycle** on the device (C3), and the **`dropped_detach` counter** in the panel (C4).
+- **The first load on the owner's router is with `enabled=0`,** with a 10-minute logread/dmesg capture (C1).
