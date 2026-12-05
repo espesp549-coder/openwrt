@@ -154,12 +154,12 @@ echo "== G1 sources (paths kept) for the lab"
 G1=""
 for f in net/rmnet_data drivers/net/ethernet/msm/rmnet_data drivers/platform/msm/ipa/ipa_v3/ipa_dp.c drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c \
          drivers/platform/msm/ipa/ipa_v3/ipa_i.h include/linux/rmnet_data.h include/uapi/linux/rmnet_data.h net/core/dev.c \
-         include/linux/netdevice.h include/linux/skbuff.h kernel/softirq.c include/linux/bottom_half.h include/linux/preempt.h kernel/ksysfs.c; do
+         include/linux/netdevice.h include/linux/skbuff.h kernel/softirq.c include/linux/bottom_half.h include/linux/preempt.h kernel/ksysfs.c net/ipv4/tcp_offload.c net/ipv4/af_inet.c net/ipv4/ip_input.c net/core/skbuff.c; do
   if [ -e "$KDIR/$f" ]; then G1="$G1 $f"; else echo "not in tree: $f"; fi
 done | tee $OUT/g1-missing.txt
 for f in net/rmnet_data drivers/net/ethernet/msm/rmnet_data drivers/platform/msm/ipa/ipa_v3/ipa_dp.c drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c \
          drivers/platform/msm/ipa/ipa_v3/ipa_i.h include/linux/rmnet_data.h include/uapi/linux/rmnet_data.h net/core/dev.c \
-         include/linux/netdevice.h include/linux/skbuff.h kernel/softirq.c include/linux/bottom_half.h include/linux/preempt.h kernel/ksysfs.c; do
+         include/linux/netdevice.h include/linux/skbuff.h kernel/softirq.c include/linux/bottom_half.h include/linux/preempt.h kernel/ksysfs.c net/ipv4/tcp_offload.c net/ipv4/af_inet.c net/ipv4/ip_input.c net/core/skbuff.c; do
   [ -e "$KDIR/$f" ] && G1="$G1 $f" || true
 done
 tar -czf $OUT/g1-sources.tgz -C "$KDIR" $G1
