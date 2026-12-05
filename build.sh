@@ -64,6 +64,12 @@ echo "config lines changed by olddefconfig: $(grep -c '^[<>]' $OUT/config-diff.t
 KR=$(make -s ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= kernelrelease); echo "kernelrelease: $KR" | tee $OUT/kernelrelease.txt
 [ "$KR" = "3.18.31" ] || echo "WARNING: kernelrelease is not exactly 3.18.31"
 
+echo "== fix trace include paths"
+# Some Qualcomm trace headers use "#define TRACE_INCLUDE_PATH ." and need -I$(src).
+# Adding an include path only changes where the header is found, not the generated code.
+grep -rl --include='*.h' -E '^#define[[:space:]]+TRACE_INCLUDE_PATH[[:space:]]+\.[[:space:]]*$' drivers net 2>/dev/null | xargs -r -n1 dirname | sort -u | while read d; do
+  [ -f "$d/Makefile" ] && ! grep -q 'xlite-g0 trace fix' "$d/Makefile" && printf '\n# xlite-g0 trace fix\nccflags-y += -I$(src)\n' >> "$d/Makefile" && echo "$d" | tee -a $OUT/trace-fix.txt || true
+done || true
 echo "== build vmlinux"
 make ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
   KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP='Fri Oct 12 12:15:16 PDT 2018' \
