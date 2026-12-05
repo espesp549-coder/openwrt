@@ -1,0 +1,4 @@
+obj-m := xlite_gro.o
+ccflags-y := -Wall -Wextra
+# G5 test builds only: make ... XG_FP=xlite_gro_fp_qemu.h
+ccflags-y += $(if $(XG_FP),-DXG_FP_FILE=\"$(XG_FP)\")
