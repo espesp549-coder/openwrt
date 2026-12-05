@@ -166,10 +166,20 @@ tar -czf $OUT/g1-sources.tgz -C "$KDIR" $G1
 tar -czf $OUT/g1-generated.tgz -C "$KO" .config include/generated arch/arm/include/generated
 ls -l $OUT/g1-sources.tgz $OUT/g1-generated.tgz
 # G3/G4: build xlite_gro.ko in this verified tree if the module source is in the repo root
-if [ -d /w/xlite_gro ]; then
-  echo "== xlite_gro module (G3 build + G4 static checks)"
-  rm -rf /work/xlite_gro_src && cp -r /w/xlite_gro /work/xlite_gro_src
+XG=""
+if [ -f /w/xlite_gro/xlite_gro.c ]; then XG=/w/xlite_gro
+elif [ -f /w/xlite_gro.c ] && [ -f /w/xlite_gro_fp.h ] && [ -f /w/module.sh ]; then XG=/w   # files uploaded loose in the repo root
+fi
+if [ -n "$XG" ]; then
+  echo "== xlite_gro module (G3 build + G4 static checks), source: $XG"
+  rm -rf /work/xlite_gro_src && mkdir -p /work/xlite_gro_src
+  cp "$XG/xlite_gro.c" "$XG/xlite_gro_fp.h" "$XG/module.sh" /work/xlite_gro_src/
+  # Kbuild is written here, not copied: a loose root Kbuild may belong to something else
+  printf 'obj-m := xlite_gro.o\nccflags-y := -Wall -Wextra\n' > /work/xlite_gro_src/Kbuild
+  sha256sum /work/xlite_gro_src/xlite_gro.c /work/xlite_gro_src/xlite_gro_fp.h /work/xlite_gro_src/module.sh | tee $OUT/module-source.sha256
   bash /work/xlite_gro_src/module.sh "$KDIR" "$KO" "$CROSS" "$OUT" /w/g0/devinfo.txt 2>&1 | tee $OUT/module-g4.txt || echo "module step failed (see module-g4.txt)"
+else
+  echo "== xlite_gro module: SKIPPED, no xlite_gro/ folder in the repo root (/w); found: $(ls /w | tr '\n' ' ')" | tee $OUT/module-g4.txt
 fi
 echo "== compare"
 python3 /w/g0/compare.py /w/g0/kallsyms.txt $KO/System.map | tee $OUT/G0-compare.md
