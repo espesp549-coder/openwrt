@@ -165,6 +165,12 @@ done
 tar -czf $OUT/g1-sources.tgz -C "$KDIR" $G1
 tar -czf $OUT/g1-generated.tgz -C "$KO" .config include/generated arch/arm/include/generated
 ls -l $OUT/g1-sources.tgz $OUT/g1-generated.tgz
+# G3/G4: build xlite_gro.ko in this verified tree if the module source is in the repo root
+if [ -d /w/xlite_gro ]; then
+  echo "== xlite_gro module (G3 build + G4 static checks)"
+  rm -rf /work/xlite_gro_src && cp -r /w/xlite_gro /work/xlite_gro_src
+  bash /work/xlite_gro_src/module.sh "$KDIR" "$KO" "$CROSS" "$OUT" /w/g0/devinfo.txt 2>&1 | tee $OUT/module-g4.txt || echo "module step failed (see module-g4.txt)"
+fi
 echo "== compare"
 python3 /w/g0/compare.py /w/g0/kallsyms.txt $KO/System.map | tee $OUT/G0-compare.md
 exit ${PIPESTATUS[0]}
