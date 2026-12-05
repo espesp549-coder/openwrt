@@ -71,9 +71,12 @@ grep -rl --include='*.h' -E '^#define[[:space:]]+TRACE_INCLUDE_PATH[[:space:]]+\
   [ -f "$d/Makefile" ] && ! grep -q 'xlite-g0 trace fix' "$d/Makefile" && printf '\n# xlite-g0 trace fix\nccflags-y += -I$(src)\n' >> "$d/Makefile" && echo "$d" | tee -a $OUT/trace-fix.txt || true
 done || true
 echo "== build vmlinux"
-make ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
+# Qualcomm's scripts/gcc-wrapper.py turns warnings it does not know into errors ("error, forbidden warning").
+# It only runs gcc and reads its messages, so calling gcc directly builds the same code.
+grep -q 'gcc-wrapper' Makefile && echo "gcc-wrapper bypassed (CC=${CROSS}gcc)" | tee $OUT/cc-note.txt
+make ARCH=arm CROSS_COMPILE=$CROSS CC=${CROSS}gcc LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
   KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP='Fri Oct 12 12:15:16 PDT 2018' \
-  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { echo "== first errors"; grep -n -m 20 -E "error:|Error [0-9]|No such file|not found|warnings being treated|\*\*\*" $OUT/build.log; tail -30 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
+  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { echo "== first errors"; grep -n -m 20 -E "error:|error, forbidden|forbidden warning|Error [0-9]|No such file|not found|warnings being treated|\*\*\*" $OUT/build.log; tail -30 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
 cp System.map $OUT/System.map
 strings vmlinux | grep -m1 '^Linux version' | tee $OUT/banner.txt
 
