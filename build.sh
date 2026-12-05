@@ -6,7 +6,7 @@ set -euo pipefail
 mkdir -p g0-out /work
 apt-get update -qq >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils bzip2 make bc python3 python gcc libc6-dev file git cpio perl >/dev/null
-command -v python2 >/dev/null || ln -s /usr/bin/python2.7 /usr/bin/python2
+command -v python2 >/dev/null || ln -sf /usr/bin/python2.7 /usr/bin/python2
 OUT=/w/g0-out
 
 echo "== GPL archive: $GPL_URL"
@@ -50,18 +50,24 @@ done
 [ -n "$TC" ] || { echo "G0 STOP: no mirror served the $TOOLCHAIN toolchain"; exit 4; }
 echo "$TC" > $OUT/toolchain.txt; sha256sum /work/tc.tar.xz | tee -a $OUT/toolchain.txt
 mkdir -p /work/tc && tar -xf /work/tc.tar.xz -C /work/tc --strip-components=1
-CC_PREFIX=$(ls /work/tc/bin/*-gcc | head -1); CROSS=${CC_PREFIX%gcc}
-${CROSS}gcc --version | head -1 | tee -a $OUT/toolchain.txt
+set -- /work/tc/bin/*-gcc; CC_PREFIX=$1; CROSS=${CC_PREFIX%gcc}
+${CROSS}gcc --version | sed -n 1p | tee -a $OUT/toolchain.txt
 
 echo "== config"
 awk '/^== config/{f=1;next} /^== exported/{f=0} f' /w/g0/devinfo.txt > /work/device.config
 cp $KDIR/.config $OUT/tree-dotconfig-before 2>/dev/null || true
-cp /work/device.config $KDIR/.config
+# Build out of tree (O=), like vendor builds do: Kbuild then adds -I<source dir> for every
+# directory, which this GPL tree relies on (trace headers, usb gadget configfs.h).
+# Include paths change where headers are found, not the generated code.
 cd $KDIR
-make ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= olddefconfig >/dev/null
-diff <(grep -E '^(CONFIG_|# CONFIG_)' /work/device.config | sort) <(grep -E '^(CONFIG_|# CONFIG_)' .config | sort) > $OUT/config-diff.txt || true
+make ARCH=arm mrproper >/dev/null
+KO=/work/out; mkdir -p $KO
+cp /work/device.config $KO/.config
+make ARCH=arm CROSS_COMPILE=$CROSS O=$KO LOCALVERSION= olddefconfig >/dev/null
+diff <(grep -E '^(CONFIG_|# CONFIG_)' /work/device.config | sort) <(grep -E '^(CONFIG_|# CONFIG_)' $KO/.config | sort) > $OUT/config-diff.txt || true
 echo "config lines changed by olddefconfig: $(grep -c '^[<>]' $OUT/config-diff.txt || true)"
-KR=$(make -s ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= kernelrelease); echo "kernelrelease: $KR" | tee $OUT/kernelrelease.txt
+# O= builds may add "make[1]: Entering directory" lines; keep only the version line
+KR=$(make -s ARCH=arm CROSS_COMPILE=$CROSS O=$KO LOCALVERSION= kernelrelease 2>/dev/null | grep -E '^[0-9]+\.[0-9]+' | tail -1 || true); echo "kernelrelease: $KR" | tee $OUT/kernelrelease.txt
 [ "$KR" = "3.18.31" ] || echo "WARNING: kernelrelease is not exactly 3.18.31"
 
 echo "== fix trace include paths"
@@ -74,12 +80,13 @@ echo "== build vmlinux"
 # Qualcomm's scripts/gcc-wrapper.py turns warnings it does not know into errors ("error, forbidden warning").
 # It only runs gcc and reads its messages, so calling gcc directly builds the same code.
 grep -q 'gcc-wrapper' Makefile && echo "gcc-wrapper bypassed (CC=${CROSS}gcc)" | tee $OUT/cc-note.txt
-make ARCH=arm CROSS_COMPILE=$CROSS CC=${CROSS}gcc LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
+make ARCH=arm CROSS_COMPILE=$CROSS CC=${CROSS}gcc O=$KO LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2 \
   KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP='Fri Oct 12 12:15:16 PDT 2018' \
-  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { echo "== first errors"; grep -n -m 20 -E "error:|error, forbidden|forbidden warning|Error [0-9]|No such file|not found|warnings being treated|\*\*\*" $OUT/build.log; tail -30 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
-cp System.map $OUT/System.map
-strings vmlinux | grep -m1 '^Linux version' | tee $OUT/banner.txt
+  -j$(nproc) vmlinux > $OUT/build.log 2>&1 || { echo "== first errors"; grep -n -m 20 -E "error:|error, forbidden|forbidden warning|Error [0-9]|No such file|not found|warnings being treated|\*\*\*" $OUT/build.log || true; tail -30 $OUT/build.log; echo "G0 FAIL: vmlinux did not build"; exit 3; }
+cp $KO/System.map $OUT/System.map
+# no grep -m1 here: it would close the pipe early, and pipefail would stop the script
+BANNER=$(strings $KO/vmlinux | grep '^Linux version' || true); echo "${BANNER%%$'\n'*}" | tee $OUT/banner.txt
 
 echo "== compare"
-python3 /w/g0/compare.py /w/g0/kallsyms.txt System.map | tee $OUT/G0-compare.md
+python3 /w/g0/compare.py /w/g0/kallsyms.txt $KO/System.map | tee $OUT/G0-compare.md
 exit ${PIPESTATUS[0]}
