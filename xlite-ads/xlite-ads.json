@@ -1,0 +1,70 @@
+{
+ "sources": {
+  "hagezi-promini": 123753,
+  "hagezi-ultimate": 275880,
+  "hagezi-popupads": 71512,
+  "hagezi-native-samsung": 194,
+  "hagezi-native-xiaomi": 364,
+  "hagezi-native-huawei": 147,
+  "hagezi-native-tiktok": 541,
+  "hagezi-native-amazon": 375,
+  "hagezi-native-winoffice": 401,
+  "hagezi-tif-mini": 126554,
+  "hagezi-nsfw": 101293,
+  "hagezi-gambling-mini": 79063,
+  "oisd-big": 218546,
+  "adguard-dns": 206566
+ },
+ "levels": {
+  "medium": {
+   "names": 284142,
+   "raw": 330334,
+   "sha256": "4eab3382f1c194afce544c3a6243fc0e86d39d80257aa4659ccf2e9c5c946935",
+   "sources": [
+    "hagezi-promini",
+    "adguard-dns"
+   ]
+  },
+  "high": {
+   "names": 497180,
+   "raw": 774541,
+   "sha256": "71b8082375a93f707a319edb6cfca50e85ddd7a43e72800b98d22fad30a497d9",
+   "sources": [
+    "hagezi-ultimate",
+    "hagezi-popupads",
+    "oisd-big",
+    "adguard-dns",
+    "hagezi-native-samsung",
+    "hagezi-native-xiaomi",
+    "hagezi-native-huawei",
+    "hagezi-native-tiktok",
+    "hagezi-native-amazon",
+    "hagezi-native-winoffice"
+   ]
+  },
+  "add-security": {
+   "names": 126554,
+   "raw": 126554,
+   "sha256": "b0edb8a2e3f384523964046958c2d4cb7836625c67b3fee83d803fc994063380",
+   "sources": [
+    "hagezi-tif-mini"
+   ]
+  },
+  "add-adult": {
+   "names": 101293,
+   "raw": 101293,
+   "sha256": "8423ed2a3f08496d6399ee15e7de4d1baec65033e5eaa5847de64a0c1dfc3d55",
+   "sources": [
+    "hagezi-nsfw"
+   ]
+  },
+  "add-gambling": {
+   "names": 79063,
+   "raw": 79063,
+   "sha256": "9a00208f02fc8ed581d2f7dcef03f37b41c31bf1141107e9018dbe284bd4b14a",
+   "sources": [
+    "hagezi-gambling-mini"
+   ]
+  }
+ }
+}
