@@ -9,6 +9,14 @@ OUT=/w/out/kernel; mkdir -p "$OUT"
 cd /w/linux
 test ! -e .git || { echo "FAIL: .git present, LOCALVERSION_AUTO would add '+'"; exit 1; }
 MK="make ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION="
+# Vanilla 3.18 bug with CONFIG_SMP off and CONFIG_ARM_PSCI on (needed for poweroff on virt):
+# asm/psci.h gives a static inline psci_init() unless SMP is set, and psci.c defines it again
+# ("redefinition of 'psci_init'"). Test kernel only: make the header depend on ARM_PSCI alone.
+H=arch/arm/include/asm/psci.h
+if grep -q "defined(CONFIG_SMP) && defined(CONFIG_ARM_PSCI)" $H; then
+  sed -i 's/defined(CONFIG_SMP) && defined(CONFIG_ARM_PSCI)/defined(CONFIG_ARM_PSCI)/' $H
+  echo "psci.h patched (UP + PSCI)"; grep -n "CONFIG_ARM_PSCI" $H
+fi
 $MK multi_v7_defconfig
 ARCH=arm CROSS_COMPILE=$CROSS scripts/kconfig/merge_config.sh -m .config /w/g5/kernel/fragment.config /w/g5/kernel/extra.config
 $MK olddefconfig
