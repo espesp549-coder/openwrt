@@ -13,9 +13,9 @@ setup_net() { # brief 5.4 topology (topo.sh) + servers; NO_RMNET=1 skips rmnet_d
   if [ -n "$NO_RMNET" ]; then
     sed '/rmnet_data0\|veth-srv/d' $G/topo.sh > /tmp/topo_nor.sh; sh /tmp/topo_nor.sh > $R/topo.txt 2>&1
     ip netns exec srv ip link set lo up
-  else
-    $G/topo.sh > $R/topo.txt 2>&1
+    return   # test 13 starts the servers after rmnet_data0 exists (10.0.0.1 is on veth-srv)
   fi
+  $G/topo.sh > $R/topo.txt 2>&1
   $G/servers.sh 2>&1 | tee $R/servers.txt
 }
 
@@ -324,6 +324,8 @@ test_13() {
   setp enabled 1; lease_start
   local a0=$(cget attach); echo "attach before rmnet_data0 exists: $a0"
   topo_rmnet; echo "rmnet_data0 created"
+  # HTTP server binds 10.0.0.1, which exists only now: start servers and wait until they answer
+  $G/servers.sh 2>&1 | tee $R/servers.txt
   sleep 1; local a1=$(cget attach)
   local div0=$(cget rx_diverted)
   local d; d=$(dl - http://10.0.0.1:8080/f20m.bin f20m.bin); local m=$?; echo "$d"
