@@ -209,6 +209,23 @@ test_R7a() {
   t_end $v "constant sender IP ID 0x1234 (tc pedit+csum): ratio idfix0=$r0 idfix1=$r1 (need >= +20%) sha50=$n50/50$ev"
 }
 
+# R7a controls (approved addition): the same load as R7a (tc pedit+csum on the sender, 2 x 500 MB
+# then 50 x 20 MB) with the module absent, or loaded with enabled=0; counts the stall lines
+ctl7a() {
+  local lab=$1 d n50 ok=0
+  $G/dmesg_check.sh start "ctl7a_$lab"
+  ip netns exec srv tc qdisc add dev veth-srv root handle 1: prio
+  ip netns exec srv tc filter add dev veth-srv parent 1: protocol ip prio 1 u32 match ip protocol 6 0xff \
+    action pedit munge offset 4 u16 set 0x1234 pipe action csum iph
+  for i in 1 2; do d=$(dl - http://10.0.0.1:8080/big500m.bin big500m.bin) && ok=$((ok+1)); echo "$d" | grep -o 'ms=[0-9]* Mbit/s=[0-9]* [A-Z]*'; done
+  n50=$(dl50 ctl7a_$lab)
+  ip netns exec srv tc qdisc del dev veth-srv root
+  local m=$(dmesg | awk -v k="G5MARK start ctl7a_$lab" 'index($0,k){on=1;next} on')
+  local rc=$(echo "$m" | grep -c 'rcu_preempt detected stalls') rt=$(echo "$m" | grep -c 'RT throttling') hr=$(echo "$m" | grep -c 'hrtimer: interrupt took')
+  echo "$m" | grep -E 'rcu_preempt|RT throttling|hrtimer' | head -5
+  echo "CTRL 7a[$lab]: big500m $ok/2 sha50=$n50/50 rcu_preempt_stalls=$rc rt_throttling=$rt hrtimer_interrupt_took=$hr module=$(lsmod | grep -q '^xlite_gro' && echo loaded || echo not-loaded) enabled=$(cget enabled 2>/dev/null || echo -)" | tee -a $S
+}
+
 # (b) hold_us=200 + flow sort, 8 interleaved flows, ping p99 during the load
 r7b_run() { # r7b_run <label>: 60 s of 8 parallel 20 MB loops + 60 pings; prints "ratio ok n p99 ..."
   local i pids="" te=$(( $(date +%s) + 60 ))
@@ -537,6 +554,7 @@ case $GROUP in
   X10a) setup_net; run_tests 10a ;;
   T4X) setup_net; run_tests 0 4 ;;
   R7) setup_net; run_tests 0 R7b R7a R7c ;;
+  R7AC) setup_net; ctl7a nomod; insmod $KO; echo "insmod exit=$?"; ctl7a loaded_enabled0; run_tests R7a ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
