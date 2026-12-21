@@ -116,3 +116,14 @@ The module is compiled against the G0-verified headers, so every offset below is
 - **Parameters:** `min_ratio_x10` (10-100, default 20) and `min_merge_pkts` (at least 100, default 2000). Both are checked at init.
 - **No new kernel symbols:** `fp.h` and `gen_fp.py` are unchanged.
 - **Expected in G5:** test 4 trips with `no_merge` within 1-2 s, with no stall lines and 50/50 sha256. Test 3 in QEMU will likely trip too (ratio about 1.5); that is the intended result there, because QEMU cannot show device merging (shared vCPU, cloned skbs). The real merge ratio is measured on the device.
+
+## Revision 6 (G5)
+- `xg_rx`: `skb_unclone(GFP_ATOMIC)` moved after the divert decision. It now runs for every skb
+  that is queued for GRO (any mode) and for no other. r5 copied every cloned eligible packet
+  even while not diverting (after a no_merge, lease or max_queue trip, or with enabled=1 and
+  the trip already taken): G5 group A, run 50767145147, `rx_cloned` +746293 against
+  `rx_diverted` +6063 during one 1 GB download, and the download after the trip took 145518 ms
+  against 95335 ms with enabled=0.
+- Also closes a gap: in probe_only mode a packet queued behind a draining queue reached GRO
+  without unclone.
+- No new kernel symbols (skb_unclone -> pskb_expand_head, already in the R13 table).

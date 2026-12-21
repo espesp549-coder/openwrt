@@ -27,6 +27,10 @@
  * Revision 4: cloned/shared skb guard before GRO (rx_cloned, rx_shared,
  * unclone_fail); pskb_expand_head added to the R13 table.
  * Revision 5: no-benefit trip (min_ratio_x10, min_merge_pkts, trips_nomerge).
+ * Revision 6: skb_unclone for every skb queued for GRO and only for those: a
+ * passed packet is no longer copied (G5: after a trip every cloned packet was
+ * still copied), and a probe_only packet queued behind a draining queue is now
+ * uncloned too.
  */
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -243,25 +247,29 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 	 * copy: the crash seen with `ethtool -K rmnet_data0 gro on` on this kernel
 	 * (Qualcomm later copies TCP skbs on deaggregation for this reason).
 	 * Shared (users > 1): someone else holds this exact skb, never touch it.
-	 * Cloned: probe_only only counts; real mode gives it a private head first.
+	 * Cloned: counted here; given a private head below only if it is queued (r6).
 	 */
 	if (unlikely(skb_shared(skb))) {
 		rx_shared++;
 		return RX_HANDLER_PASS;
 	}
-	if (unlikely(skb_cloned(skb))) {
+	if (unlikely(skb_cloned(skb)))
 		rx_cloned++;
-		if (!probe_only && skb_unclone(skb, GFP_ATOMIC)) {
-			unclone_fail++;
-			return RX_HANDLER_PASS;
-		}
-	}
 	if (probe_only) {
 		xg_probe(skb);
 		if (skb_queue_empty(&xg_q))
 			return RX_HANDLER_PASS;
 		/* queue still draining from an earlier real-mode period: keep order */
 	} else if (!xg_divert && skb_queue_empty(&xg_q)) {
+		return RX_HANDLER_PASS;
+	}
+	/*
+	 * r6: every skb queued for GRO gets a private head, in any mode (also a
+	 * probe_only packet queued behind a draining queue, which r4/r5 missed);
+	 * a packet that passes is untouched and not copied.
+	 */
+	if (unlikely(skb_cloned(skb)) && skb_unclone(skb, GFP_ATOMIC)) {
+		unclone_fail++;
 		return RX_HANDLER_PASS;
 	}
 	qlen = skb_queue_len(&xg_q);
