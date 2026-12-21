@@ -19,7 +19,8 @@ jobs:
         run: |
           set -e
           git config user.name "g5-organizer"; git config user.email "g5-organizer@users.noreply.github.com"
-          place() { # place <name> <dir>: move ./<name> to <dir>/<name> if it sits in the root
+          place() { # place <name> <dir>: move ./<name> to <dir>/<name>; stop if both exist and differ
+            if [ -f "$1" ] && [ -f "$2/$1" ] && ! cmp -s "$1" "$2/$1"; then echo "CONFLICT: $1 in root differs from $2/$1 (delete one)"; exit 1; fi
             if [ -f "$1" ] && [ ! -f "$2/$1" ]; then mkdir -p "$2"; git mv -f "$1" "$2/$1" 2>/dev/null || mv -f "$1" "$2/$1"; echo "moved $1 -> $2/"; fi
           }
           for f in cpu_snapshot.sh dmesg_check.sh init.sh params.sh run.sh servers.sh slab_snapshot.sh topo.sh; do place $f g5/guest; done
