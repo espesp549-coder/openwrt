@@ -26,6 +26,7 @@
  *
  * Revision 4: cloned/shared skb guard before GRO (rx_cloned, rx_shared,
  * unclone_fail); pskb_expand_head added to the R13 table.
+ * Revision 5: no-benefit trip (min_ratio_x10, min_merge_pkts, trips_nomerge).
  */
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -79,6 +80,14 @@ static int max_poll_us = 5000;
 module_param(max_poll_us, int, 0644);
 MODULE_PARM_DESC(max_poll_us, "trip when one poll takes longer (microseconds)");
 
+/* R5: no-benefit trip, checked once a second by the lease timer */
+static int min_ratio_x10 = 20;
+module_param(min_ratio_x10, int, 0644);
+MODULE_PARM_DESC(min_ratio_x10, "trip when the merge ratio over the last second is below this / 10 (default 20 = 2.0)");
+static int min_merge_pkts = 2000;
+module_param(min_merge_pkts, int, 0644);
+MODULE_PARM_DESC(min_merge_pkts, "packets diverted in one second before the merge ratio is judged");
+
 static int lease_ms = 15000;
 module_param(lease_ms, int, 0644);
 MODULE_PARM_DESC(lease_ms, "stop diverting if renew is not written within this time");
@@ -87,6 +96,8 @@ MODULE_PARM_DESC(lease_ms, "stop diverting if renew is not written within this t
 static unsigned long rx_seen, rx_diverted, gro_delivered, trips, lease_expired;
 static unsigned long attach_cnt, detach_cnt, attach_fail, dropped_detach, probe_mergeable, probe_eligible;
 static unsigned long rx_cloned, rx_shared, unclone_fail;
+static unsigned long trips_nomerge;
+static unsigned long xg_last_div, xg_last_gro;	/* lease timer snapshots */
 module_param(rx_seen, ulong, 0444);
 module_param(rx_diverted, ulong, 0444);
 module_param(gro_delivered, ulong, 0444);
@@ -99,6 +110,8 @@ module_param(dropped_detach, ulong, 0444);
 module_param(probe_mergeable, ulong, 0444);
 module_param(probe_eligible, ulong, 0444);
 MODULE_PARM_DESC(probe_eligible, "probe_only: TCP segments with payload seen (denominator of probe_mergeable)");
+module_param(trips_nomerge, ulong, 0444);
+MODULE_PARM_DESC(trips_nomerge, "trips because merging did not pay off (also counted in trips)");
 module_param(rx_cloned, ulong, 0444);
 MODULE_PARM_DESC(rx_cloned, "eligible skbs that arrived cloned (shared data); real mode gives them a private head before GRO");
 module_param(rx_shared, ulong, 0444);
@@ -390,6 +403,23 @@ static void xg_lease_fn(unsigned long data)
 	(void)data;
 	if (!xg_want)
 		return;
+	/*
+	 * R5 no-benefit trip: if the last second diverted enough packets but GRO
+	 * merged them less than min_ratio_x10/10 on average, the module only adds
+	 * per-packet cost (unclone, an extra receive pass). Under that load on the
+	 * single core it starved user space in G5 test 4. Stop diverting; the queue
+	 * drains in order as for any trip.
+	 */
+	if (xg_divert) {
+		unsigned long d = rx_diverted - xg_last_div, g = gro_delivered - xg_last_gro;
+
+		if (d >= (unsigned long)min_merge_pkts && d * 10 < g * (unsigned long)min_ratio_x10) {
+			trips_nomerge++;
+			xg_trip("no_merge");
+		}
+	}
+	xg_last_div = rx_diverted;
+	xg_last_gro = gro_delivered;
 	if (xg_divert && time_after(jiffies, xg_last_renew + msecs_to_jiffies(lease_ms))) {
 		xg_divert = 0;
 		lease_expired++;
@@ -419,6 +449,10 @@ static int xg_enabled_set(const char *val, const struct kernel_param *kp)
 	if (v) {
 		xg_last_renew = jiffies;
 		xg_want = 1;
+		local_bh_disable();	/* R5: the no-benefit window starts now, not at an older tick */
+		xg_last_div = rx_diverted;
+		xg_last_gro = gro_delivered;
+		local_bh_enable();
 		mod_timer(&xg_lease_timer, jiffies + HZ);
 		if (xg_attached) {
 			local_bh_disable();
@@ -570,7 +604,8 @@ static int __init xg_init(void)
 	err = xg_fingerprint();
 	if (err)
 		return err;
-	if (max_queue < 16 || max_queue > 4096 || max_poll_us < 100 || lease_ms < 1000)
+	if (max_queue < 16 || max_queue > 4096 || max_poll_us < 100 || lease_ms < 1000 ||
+	    min_ratio_x10 < 10 || min_ratio_x10 > 100 || min_merge_pkts < 100)
 		return -EINVAL;
 
 	__skb_queue_head_init(&xg_q);

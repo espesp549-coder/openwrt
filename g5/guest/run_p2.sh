@@ -78,9 +78,14 @@ test_3() {
   echo "iperf off: $(cat $R/t3_rate_off.txt) Mbit/s cpu: $(cat $R/cpu_t3_off_iperf.txt)"; echo "dl off: $(cat $R/t3_dl_off.txt) cpu: $(cat $R/cpu_t3_off_dl.txt)"
   echo "-- real mode enabled=1"
   setp enabled 1; lease_start
+  python3 $G/sample.py 100 400 $R/t3_samples.tsv 1 > $R/t3_trip.txt &   # time from enabled=1 to a trip (r5 no_merge)
+  local sp=$!
   cnt $R/t3_on_a.txt
   cpu_run t3_on_dl dl - http://10.0.0.1:8080/big1g.bin big1g.bin > $R/t3_dl_on.txt; local m=$?
   cnt $R/t3_on_b.txt
+  kill $sp 2>/dev/null; wait $sp 2>/dev/null; cat $R/t3_trip.txt
+  # r5: download after the trip (module loaded, enabled was 1, diverting stopped by the trip)
+  dl - http://10.0.0.1:8080/big1g.bin big1g.bin > $R/t3_dl_after.txt; cat $R/t3_dl_after.txt
   cpu_run t3_on_iperf iperf - 30 $R/t3_iperf_on.json > $R/t3_rate_on.txt
   echo "iperf on: $(cat $R/t3_rate_on.txt) Mbit/s cpu: $(cat $R/cpu_t3_on_iperf.txt)"; echo "dl on: $(cat $R/t3_dl_on.txt) cpu: $(cat $R/cpu_t3_on_dl.txt)"
   grep -q ' MATCH$' $R/t3_dl_on.txt; m=$?
@@ -88,18 +93,23 @@ test_3() {
   local div=$(cdelta $A $B rx_diverted) del=$(cdelta $A $B gro_delivered)
   local cl=$(cdelta $A $B rx_cloned) sh=$(cdelta $A $B rx_shared) uf=$(cdelta $A $B unclone_fail) tr=$(cdelta $A $B trips)
   local ratio=$(awk -v a=$div -v b=$del 'BEGIN{printf "%.2f", b?a/b:0}')
+  local tnm=$(cdelta $A $B trips_nomerge) ttrip=$(sed -n 's/^trip_ms=//p' $R/t3_trip.txt)
+  local ms_off=$(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_off.txt) ms_aft=$(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_after.txt)
+  local aft_ok=0; grep -q ' MATCH$' $R/t3_dl_after.txt && [ "$ms_aft" -le "$ms_off" ] && aft_ok=1
+  # r5 rule: PASS if ratio > 4, or if it tripped with no_merge and the download after the trip is not slower than enabled=0
   local ok=$(awk -v r=$ratio 'BEGIN{print (r>4)?1:0}')
+  [ $ok = 0 ] && [ "$tnm" -ge 1 ] && [ $aft_ok = 1 ] && ok=1
   local v=FAIL; [ $m = 0 ] && [ $ok = 1 ] && v=PASS
   # stays enabled (lease keeper running) for tests 4 and 5
   echo "NOTE (QEMU limits): sender and receiver share the single vCPU (each veth xmit is processed in softirq before the next segment is sent), and TCP transmits clones, so neither the merge ratio nor rx_cloned in QEMU predicts the device."
-  t_end $v "NOTE: single vCPU shared by sender and receiver (each veth xmit runs in softirq before the next segment) and TCP sends clones: merge ratio and rx_cloned here do not predict the device | dl_on: $(cat $R/t3_dl_on.txt) rx_diverted+=$div gro_delivered+=$del ratio=$ratio (>4) trips+=$tr rx_cloned+=$cl rx_shared+=$sh unclone_fail+=$uf | iperf3 off=$(cat $R/t3_rate_off.txt) on=$(cat $R/t3_rate_on.txt) Mbit/s | cpu iperf off: $(cat $R/cpu_t3_off_iperf.txt) | cpu iperf on: $(cat $R/cpu_t3_on_iperf.txt) | cpu dl off: $(cat $R/cpu_t3_off_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_off.txt) ms) | cpu dl on: $(cat $R/cpu_t3_on_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_on.txt) ms)"
+  t_end $v "r5: trips_nomerge+=$tnm time_to_trip_ms=$ttrip dl_after_trip_ms=$ms_aft vs enabled0_ms=$ms_off ($([ $aft_ok = 1 ] && echo not-slower || echo SLOWER)) | NOTE: single vCPU shared by sender and receiver (each veth xmit runs in softirq before the next segment) and TCP sends clones: merge ratio and rx_cloned here do not predict the device | dl_on: $(cat $R/t3_dl_on.txt) rx_diverted+=$div gro_delivered+=$del ratio=$ratio (>4) trips+=$tr rx_cloned+=$cl rx_shared+=$sh unclone_fail+=$uf | iperf3 off=$(cat $R/t3_rate_off.txt) on=$(cat $R/t3_rate_on.txt) Mbit/s | cpu iperf off: $(cat $R/cpu_t3_off_iperf.txt) | cpu iperf on: $(cat $R/cpu_t3_on_iperf.txt) | cpu dl off: $(cat $R/cpu_t3_off_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_off.txt) ms) | cpu dl on: $(cat $R/cpu_t3_on_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_on.txt) ms)"
 }
 
 ensure_on() { [ "$(cget enabled)" = 1 ] || setp enabled 1; lease_start; }
 
 # ---------------------------------------------------------------- test 4
 snap4() { # counters, NET_RX softirq count, ksoftirqd/0 cpu ticks (utime+stime), uptime
-  local n; for n in trips rx_diverted gro_delivered rx_cloned; do echo "$n=$(cget $n)"; done
+  local n; for n in trips trips_nomerge rx_diverted gro_delivered rx_cloned; do echo "$n=$(cget $n)"; done
   echo "NET_RX=$(awk '$1=="NET_RX:"{print $2}' /proc/softirqs)"
   local k=$(pgrep -x ksoftirqd/0); echo "ksoftirqd_ticks=$(awk '{print $14+$15}' /proc/$k/stat)"
   echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
@@ -122,8 +132,9 @@ test_4() {
   local ok=0; for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] && ok=$((ok+1)); done
   cat /tmp/t4/* | sort | uniq -c | tee $R/t4_hashes.txt
   local div=$(( $(cget rx_diverted) - $(sed -n 's/^rx_diverted=//p' $R/cnt_4_before.txt) ))
-  local v=FAIL; [ $ok = 50 ] && v=PASS
-  t_end $v "sha256 match $ok/50 (want $want) rx_diverted+=$div enabled=$(cget enabled)"
+  local tnm=$(( $(cget trips_nomerge) - $(sed -n 's/^trips_nomerge=//p' $R/cnt_4_before.txt) ))
+  local v=FAIL; [ $ok = 50 ] && [ $tnm -ge 1 ] && v=PASS
+  t_end $v "trips_nomerge+=$tnm (r5: >=1) sha256 match $ok/50 (want $want) rx_diverted+=$div enabled=$(cget enabled)"
 }
 
 # ---------------------------------------------------------------- test 4 control (approved addition, outside the brief)
@@ -197,7 +208,8 @@ test_7() {
 # ---------------------------------------------------------------- test 8
 test_8() {
   t_begin 8
-  setp probe_only 0; setp lease_ms 15000; setp enabled 1; lease_start
+  setp probe_only 0; setp lease_ms 15000; setp min_ratio_x10 10   # r5 no-merge trip off: test 8 measures the lease only
+  setp enabled 1; lease_start
   ( while :; do curl -s -o /dev/null http://10.0.0.1:8080/big1g.bin; done ) & local l1=$!
   sleep 3
   lease_stop                 # the only place the keeper is stopped on purpose
@@ -213,6 +225,7 @@ test_8() {
   local lim=$((15000 + 1000))
   local ok=$(awk -v t=$trip -v l=$lim 'BEGIN{print (t!="none" && t+0<=l)?1:0}')
   local v=FAIL; [ $ok = 1 ] && [ $le = 1 ] && [ $m = 0 ] && [ "$(cget enabled)" = 0 ] && v=PASS
+  setp min_ratio_x10 20
   t_end $v "renew->enabled=0 after ${trip} ms (limit $lim) lease_expired+=$le rx_diverted after expiry $div1->$div2 (frozen) traffic: $d"
   setp enabled 1; lease_start
 }
@@ -230,7 +243,7 @@ trip_try() { # trip_try <param> <value>
 }
 test_9() {
   t_begin 9
-  setp probe_only 0; setp enabled 0; setp max_queue 512; setp max_poll_us 5000
+  setp probe_only 0; setp enabled 0; setp max_queue 512; setp max_poll_us 5000; setp min_ratio_x10 10   # r5 no-merge off: test 9 measures max_queue/max_poll_us
   local how=max_queue
   trip_try max_queue 16
   if [ "$(sed -n 's/^trip_ms=//p' $R/t9_summary_max_queue.txt)" = none ]; then
@@ -240,7 +253,7 @@ test_9() {
   local tr=$(( $(cget trips) - $(sed -n 's/^trips=//p' $R/cnt_9_before.txt) ))
   local trip=$(sed -n 's/^trip_ms=//p' $R/t9_summary_$how.txt) f5=$(sed -n 's/^f5_ms=//p' $R/t9_summary_$how.txt)
   local en=$(cget enabled)
-  setp max_queue 512; setp max_poll_us 5000
+  setp max_queue 512; setp max_poll_us 5000; setp min_ratio_x10 20
   local v=FAIL; [ "$trip" != none ] && [ $tr -ge 1 ] && [ "$en" = 0 ] && grep -q ' MATCH$' $R/t9_after_$how.txt && v=PASS
   echo "F5: trip -> rx_diverted stops growing: ${f5} ms (10 ms sampling)" | tee $R/F5.txt
   t_end $v "trip by $how: enabled=$en trips+=$tr F5=${f5}ms $(cat $R/t9_after_$how.txt)"

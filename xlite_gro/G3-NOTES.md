@@ -108,3 +108,11 @@ The module is compiled against the G0-verified headers, so every offset below is
 - `module.sh` = the loose revision-3 script (allow-list adds `__aeabi_unwind_cpp_pr0/pr1`).
 - `Kbuild` = revision 3 (XG_FP for G5 builds).
 - `gen_fp.py` = revision 3 + the three names above.
+
+## Revision 5 (no-benefit trip)
+- **Why (G5 phase 2, QEMU):** with `enabled=1`, test 3 merged only 1.44-1.52 and was slower than `enabled=0`; test 4 (50 parallel downloads) showed RT throttling and rcu_preempt stalls, and 4/50 downloads returned 0 bytes. T4C showed none of this without the module or with `enabled=0`. Every skb arrived cloned (100%), so each paid an unclone plus the extra receive pass, with little merging: the module added cost without benefit and starved user space on the single core. `max_queue` and `max_poll_us` never tripped, because each poll stays short; the cost is the sum of many short polls.
+- **What:** the lease timer (`timer_list`, once a second, runs even when user space starves) compares the last second's `rx_diverted` and `gro_delivered`. If at least `min_merge_pkts` (2000) were diverted and the ratio is below `min_ratio_x10`/10 (default 2.0), it trips with reason `no_merge` (`trips_nomerge++`, `trips++`). As for any trip, the queue drains in order and the device stays attached.
+- **The window starts when `enabled=1` is written:** the snapshots are reset under `local_bh_disable`, so an older period cannot cause a false trip.
+- **Parameters:** `min_ratio_x10` (10-100, default 20) and `min_merge_pkts` (at least 100, default 2000). Both are checked at init.
+- **No new kernel symbols:** `fp.h` and `gen_fp.py` are unchanged.
+- **Expected in G5:** test 4 trips with `no_merge` within 1-2 s, with no stall lines and 50/50 sha256. Test 3 in QEMU will likely trip too (ratio about 1.5); that is the intended result there, because QEMU cannot show device merging (shared vCPU, cloned skbs). The real merge ratio is measured on the device.
