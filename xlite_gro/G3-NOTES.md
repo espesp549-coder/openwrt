@@ -142,3 +142,5 @@ The module is compiled against the G0-verified headers, so every offset below is
 - Linux receivers ignore PSH for delivery: data is queued and readers woken either way, and header prediction masks PSH. GRO still flushes at the end of every NAPI poll.
 - CPU time counters: the 32-bit ns sums wrapped every 4.3 s (a negative ns_gro in one device mode). They are now u64 internally, exposed as us_unclone/us_gro/us_restore in units of 1.024 us (constant shift, no division helper).
 - The r7.3 fast path was never built; r8 starts from r7.2.
+- r8 (final spec): fast path, so with diverting off, probe_only off and nothing queued, xg_rx returns PASS after rx_seen++ with no other work. NAPI weight 128 (3.18 prints a one-time "netif_napi_add() called with weight 128" notice); hold_pkts and poll_budget up to 128; with hold_us the poll takes max(poll_budget, hold_pkts), so a held batch reaches GRO in one poll, sorted by flow.
+- Forwarded vs local: no module counter. The kit reads /proc/net/snmp Ip ForwDatagrams and InDelivers per mode (fwd%). Forwarded merged skbs are re-segmented on egress (software GSO if the LAN device lacks TSO); that cost shows in softirq%.

@@ -591,6 +591,7 @@ case $GROUP in
   R7) setup_net; run_tests 0 R7b R7a R7c ;;
   R7AC) setup_net; ctl7a nomod; insmod $KO; echo "insmod exit=$?"; ctl7a loaded_enabled0; run_tests R7a ;;
   R8) setup_net; run_tests 0 R8 ;;
+  A34) setup_net; run_tests 0 3 4 ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;

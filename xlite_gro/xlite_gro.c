@@ -31,7 +31,9 @@
  * passed packet is no longer copied (G5: after a trip every cloned packet was
  * still copied), and a probe_only packet queued behind a draining queue is now
  * uncloned too.
- * Revision 8: pshfix (clear PSH before GRO, TCP checksum fixed incrementally;
+ * Revision 8: fast path (not diverting/probing: PASS before any work); NAPI
+ *   weight 128, hold_pkts and poll_budget up to 128, a held batch fed in one poll;
+ *   pshfix (clear PSH before GRO, TCP checksum fixed incrementally;
  *   counter psh_cleared); CPU time sums kept in u64 and exposed as us_unclone,
  *   us_gro, us_restore (units of 1.024 us): the 32-bit ns counters wrapped.
  * Revision 7.2: sort used-mask as two u32 words (the u64 shifts pulled in the
@@ -80,7 +82,7 @@
 #endif
 #include XG_FP_FILE
 
-#define XG_NAPI_WEIGHT	64
+#define XG_NAPI_WEIGHT	128		/* r8: max poll_budget/hold batch; 3.18 prints a one-time weight notice */
 #define XG_PROBE_SLOTS	64		/* probe_mergeable flow table (power of 2) */
 
 /* ---- parameters (/sys/module/xlite_gro/parameters) ---------------------- */
@@ -122,9 +124,9 @@ MODULE_PARM_DESC(hold_us, "0: off; 1-500: hold our queue up to this long (or hol
 static int hold_pkts = 32;
 module_param(hold_pkts, int, 0644);
 MODULE_PARM_DESC(hold_pkts, "with hold_us: schedule the poll once this many packets are queued");
-static int poll_budget = XG_NAPI_WEIGHT;
+static int poll_budget = 64;
 module_param(poll_budget, int, 0644);
-MODULE_PARM_DESC(poll_budget, "packets per poll (8-64)");
+MODULE_PARM_DESC(poll_budget, "packets per poll (8-128); with hold_us the poll takes max(poll_budget, hold_pkts)");
 static int poll_overrun_n = 1;
 module_param(poll_overrun_n, int, 0644);
 MODULE_PARM_DESC(poll_overrun_n, "trip after this many consecutive polls over max_poll_us (1 = r6)");
@@ -402,6 +404,8 @@ static void xg_kick(unsigned int n)
 		hp = 2;
 	if (hp > max_queue)
 		hp = max_queue;
+	if (hp > XG_NAPI_WEIGHT)
+		hp = XG_NAPI_WEIGHT;
 	if (n >= (unsigned int)hp) {
 		xg_hold_armed = 0;	/* a late timer only schedules again: harmless */
 		napi_schedule(xg_napi);
@@ -424,6 +428,9 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 		return RX_HANDLER_PASS;
 	}
 	rx_seen++;
+	/* r8 fast path: not diverting, not probing, nothing queued -> untouched, no diagnostics */
+	if (!xg_divert && !probe_only && skb_queue_empty(&xg_q))
+		return RX_HANDLER_PASS;
 	if (!xg_eligible(skb))
 		return RX_HANDLER_PASS;
 	/*
@@ -553,6 +560,8 @@ static int xg_poll(struct napi_struct *napi, int budget)
 			batch_max = xg_batch;
 		xg_batch = 0;
 	}
+	if (hold_us > 0 && hold_pkts > lim)
+		lim = hold_pkts;	/* r8: the whole held batch in one poll (3.18 flushes gro_list every round) */
 	if (lim < 8)
 		lim = 8;
 	if (lim > budget)
@@ -562,8 +571,8 @@ static int xg_poll(struct napi_struct *napi, int budget)
 	while (n < lim && (skb = __skb_dequeue(&xg_q)) != NULL)
 		xg_in[n++] = skb;
 	if (hold_us > 0 && n > 2) {
-		/* P3: group by flow, stable (arrival order kept inside a flow), O(n^2), n <= 64 */
-		u32 used[2] = { 0, 0 };	/* r7.2: two 32-bit words: no 64-bit shift helpers, no memset */
+		/* P3: group by flow, stable (arrival order kept inside a flow), O(n^2), n <= 128 */
+		u32 used[4] = { 0, 0, 0, 0 };	/* 32-bit words: no 64-bit shift helpers, no memset */
 
 		for (i = 0, m = 0; i < n; i++) {
 			if (used[i >> 5] & (1U << (i & 31)))
@@ -892,7 +901,7 @@ static int __init xg_init(void)
 		return err;
 	if (max_queue < 16 || max_queue > 4096 || max_poll_us < 100 || lease_ms < 1000 ||
 	    min_ratio_x10 < 10 || min_ratio_x10 > 100 || min_merge_pkts < 100 ||
-	    idfix < 0 || idfix > 1 || pshfix < 0 || pshfix > 1 || hold_us < 0 || hold_us > 500 || hold_pkts < 2 || hold_pkts > 4096 ||
+	    idfix < 0 || idfix > 1 || pshfix < 0 || pshfix > 1 || hold_us < 0 || hold_us > 500 || hold_pkts < 2 || hold_pkts > XG_NAPI_WEIGHT ||
 	    poll_budget < 8 || poll_budget > XG_NAPI_WEIGHT || poll_overrun_n < 1 || poll_overrun_n > 100)
 		return -EINVAL;
 
