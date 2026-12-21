@@ -1,0 +1,41 @@
+name: G5 r6 probe kit
+on:
+  workflow_dispatch:
+    inputs:
+      g0_run:
+        description: 'xlite-gro G0 run id with the r6 device build'
+        default: '50771181283'
+      sha:
+        description: 'expected xlite_gro.ko sha256'
+        default: '08e261ab714b6f7043e42208473bb00c6f3728df062cd068999bcee4077180e4'
+jobs:
+  kit:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.event.inputs.g0_run }}
+          github-token: ${{ github.token }}
+          path: g0art
+      - name: Assemble kit (only the .ko with the expected sha256)
+        run: |
+          set -e
+          K=$(find g0art -name xlite_gro.ko -exec sha256sum {} + | awk -v s=${{ github.event.inputs.sha }} '$1==s{print $2; exit}')
+          [ -n "$K" ] || { echo "no xlite_gro.ko with sha256 ${{ github.event.inputs.sha }}"; find g0art -name '*.ko' -exec sha256sum {} +; exit 1; }
+          D=release/r6-probe; cp "$K" $D/xlite_gro.ko; chmod 644 $D/xlite_gro.ko
+          (cd $D && sha256sum xlite_gro.ko probe.sh README.txt > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd $D && rm -f xlite-gro-r6-probe.zip && TZ=UTC zip -X -q xlite-gro-r6-probe.zip xlite_gro.ko SHA256SUMS probe.sh README.txt)
+          echo "ZIP sha256: $(sha256sum $D/xlite-gro-r6-probe.zip)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xlite-gro-r6-probe
+          path: release/r6-probe/xlite-gro-r6-probe.zip
+      - name: Commit kit to release/r6-probe/
+        run: |
+          git config user.name "g5-probe-kit"; git config user.email "g5-probe-kit@users.noreply.github.com"
+          git add release/r6-probe
+          git diff --cached --quiet && echo "nothing to commit" || { git commit -q -m "release/r6-probe: xlite_gro r6 probe kit" && git push && echo pushed; }
