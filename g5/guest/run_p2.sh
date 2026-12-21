@@ -126,6 +126,8 @@ test_4() {
   mkdir -p /tmp/t4; rm -f /tmp/t4/*
   local pids=""
   snap4 > $R/t4_snap_before.txt
+  python3 $G/sample.py 1000 120 $R/t4_persec.tsv 30 > $R/t4_persec_summary.txt &   # evidence: diverted per second vs min_merge_pkts
+  local s4=$!
   # per download: curl exit code and received size, then sha256 (file removed after)
   # streamed (no file kept: 50 x 20 MB would not fit the 512 MB guest's tmpfs): body -> fd 3 -> sha256sum,
   # curl -w size -> /tmp/t4/<i>.size, curl exit code -> /tmp/t4/<i>.rc
@@ -134,6 +136,9 @@ test_4() {
     echo ${PIPESTATUS[0]} > /tmp/t4/$i.rc ) & pids="$pids $!"; done
   wait $pids   # only the downloads: a bare wait would also wait for the lease keeper (never ends)
   snap4 > $R/t4_snap_after.txt
+  kill $s4 2>/dev/null; wait $s4 2>/dev/null; cat $R/t4_persec_summary.txt
+  echo "-- per second: t_ms enabled trips rx_diverted(delta) gro_delivered(delta)"
+  awk 'NR>1{printf "   %6.0f en=%s trips=%s div+=%d gro+=%d\n", $1, $2, $3, $5-p5, $6-p6} {p5=$5;p6=$6}' $R/t4_persec.tsv | head -40
   for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] || echo "t4 mismatch #$i: size=$(cat /tmp/t4/$i.size) (want 20971520) curl_exit=$(cat /tmp/t4/$i.rc) sha256=$(cat /tmp/t4/$i)"; done | tee $R/t4_mismatch.txt
   echo "curl exit codes (count code): $(cat /tmp/t4/*.rc | sort | uniq -c | tr '\n' ' ')"
   echo "-- snapshot before/after"; paste -d' ' $R/t4_snap_before.txt $R/t4_snap_after.txt | sed 's/^/   /'
