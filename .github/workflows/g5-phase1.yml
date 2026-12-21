@@ -55,7 +55,7 @@ jobs:
 
       - name: Cache toolchain (binutils 2.25 + gcc 4.9.2)
         id: tc
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tc
           key: tc-arm-linux-gnueabi-binutils2.25-gcc4.9.2-u1804-${{ hashFiles('g5/scripts/build_toolchain.sh') }}
@@ -67,6 +67,13 @@ jobs:
           mkdir -p tc
           docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_toolchain.sh
           stage_end toolchain
+
+      - name: Save toolchain cache now (kept even if a later step fails)
+        if: steps.tc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tc
+          key: ${{ steps.tc.outputs.cache-primary-key }}
 
       - name: Toolchain version
         run: tc/bin/arm-linux-gnueabi-gcc --version | head -1 | tee out/gcc_version.txt
@@ -106,7 +113,7 @@ jobs:
 
       - name: Cache rootfs (Debian bullseye armel)
         id: rootfs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: rootfs-base.tar
           key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
@@ -118,6 +125,13 @@ jobs:
           bash g5/scripts/build_rootfs.sh
           sudo chown "$(id -u)" rootfs-base.tar
           stage_end rootfs_build
+
+      - name: Save rootfs cache now (kept even if a later step fails)
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rootfs-base.tar
+          key: ${{ steps.rootfs.outputs.cache-primary-key }}
 
       - name: Make boot image (scripts, hello.ko, test data)
         run: |
