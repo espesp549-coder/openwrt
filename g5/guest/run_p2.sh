@@ -102,8 +102,9 @@ test_4() {
   ensure_on
   local want=$(want_sha f20m.bin) i
   mkdir -p /tmp/t4; rm -f /tmp/t4/*
-  for i in $(seq 1 50); do ( curl -s --max-time 1800 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/t4/$i ) & done
-  wait
+  local pids=""
+  for i in $(seq 1 50); do ( curl -s --max-time 1800 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/t4/$i ) & pids="$pids $!"; done
+  wait $pids   # only the downloads: a bare wait would also wait for the lease keeper (never ends)
   local ok=0; for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] && ok=$((ok+1)); done
   cat /tmp/t4/* | sort | uniq -c | tee $R/t4_hashes.txt
   local div=$(( $(cget rx_diverted) - $(sed -n 's/^rx_diverted=//p' $R/cnt_4_before.txt) ))
@@ -224,13 +225,13 @@ test_F2() {
   local i dd=0
   for i in $(seq 1 ${F2_ROUNDS:-20}); do
     setp enabled 1 >/dev/null
-    ip netns exec lan iperf3 -c 10.0.0.1 -R -P 4 -t 3 >/dev/null 2>&1 &
-    curl -s -o /dev/null --max-time 3 http://10.0.0.1:8080/big1g.bin &
+    ip netns exec lan iperf3 -c 10.0.0.1 -R -P 4 -t 3 >/dev/null 2>&1 & local p1=$!
+    curl -s -o /dev/null --max-time 3 http://10.0.0.1:8080/big1g.bin & local p2=$!
     sleep 1.5
     local q0=$(cget dropped_detach)
     echo 0 > $P/enabled
     local q1=$(cget dropped_detach); dd=$((dd + q1 - q0))
-    wait
+    wait $p1 $p2
   done
   local tot=$(( $(cget dropped_detach) - $(sed -n 's/^dropped_detach=//p' $R/cnt_F2_before.txt) ))
   local div=$(( $(cget rx_diverted) - $(sed -n 's/^rx_diverted=//p' $R/cnt_F2_before.txt) ))
