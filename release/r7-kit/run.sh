@@ -39,7 +39,7 @@ KEEPER=$!
 
 g() { cat $P/$1 2>/dev/null || echo 0; }
 REASONS="miss_new slot_collision seq_gap_fwd seq_back id_jump id_fixed no_df ttl_tos_diff doff_diff"
-SNAP="rx_seen rx_diverted gro_delivered probe_eligible probe_mergeable rx_cloned rx_shared unclone_fail trips trips_nomerge lease_expired poll_overruns idfix_rewritten sum_none sum_unnecessary sum_complete sum_partial batch_sum batch_n ns_unclone ns_gro ns_restore psh_set $REASONS"
+SNAP="rx_seen rx_diverted gro_delivered probe_eligible probe_mergeable rx_cloned rx_shared unclone_fail trips trips_nomerge lease_expired poll_overruns idfix_rewritten sum_none sum_unnecessary sum_complete sum_partial batch_sum batch_n ns_unclone ns_gro ns_restore psh_set head_frag1 head_frag0 pay_linear pay_paged truesize_sum $REASONS"
 snap() { for f in $SNAP; do echo "$f $(g $f)"; done > $1; }
 dv() { echo $(( $(awk -v k=$3 '$1==k{print $2}' $2) - $(awk -v k=$3 '$1==k{print $2}' $1) )); }
 cpu() { head -1 /proc/stat; }
@@ -70,7 +70,8 @@ run_mode() {
   TOP=$(for r in $REASONS; do echo "$(dv $A $B $r) $r"; done | sort -rn | head -3 | awk '{printf "%s:%s ", $2, $1}')
   SN=$(dv $A $B sum_none); SU=$(dv $A $B sum_unnecessary); SC=$(dv $A $B sum_complete); SP=$(dv $A $B sum_partial)
   MIX=$(awk -v a=$SN -v b=$SU -v c=$SC -v d=$SP 'BEGIN{t=a+b+c+d; if(!t)t=1; printf "N%.0f/U%.0f/C%.0f/P%.0f", a*100/t, b*100/t, c*100/t, d*100/t}')
-  echo "$name $RATIO $MBPS $CPUS $(dv $A $B trips) $(dv $A $B trips_nomerge) $(wc -l < $OUT/$name.dmesg) $MIX $TOP" >> $OUT/table.txt
+  SKB=$(awk -v h1=$(dv $A $B head_frag1) -v h0=$(dv $A $B head_frag0) -v l=$(dv $A $B pay_linear) -v pg=$(dv $A $B pay_paged) -v ts=$(dv $A $B truesize_sum) 'BEGIN{t=h1+h0; if(!t)t=1; printf "hf%.0f/lin%.0f/ts%.0f", h1*100/t, l*100/(l+pg>0?l+pg:1), ts/t}')
+  echo "$name $RATIO $MBPS $CPUS $(dv $A $B trips) $(dv $A $B trips_nomerge) $(wc -l < $OUT/$name.dmesg) $MIX $SKB $TOP" >> $OUT/table.txt
   echo "   ratio=$RATIO Mbit/s=$MBPS softirq%/idle%=$CPUS trips+=$(dv $A $B trips) nomerge+=$(dv $A $B trips_nomerge) enabled_at_end=$EN dmesg_lines=$(wc -l < $OUT/$name.dmesg)"
   echo "   cloned+=$(dv $A $B rx_cloned) shared+=$(dv $A $B rx_shared) unclone_fail+=$(dv $A $B unclone_fail) idfix_rewritten+=$(dv $A $B idfix_rewritten) poll_overruns+=$(dv $A $B poll_overruns) ns_unclone+=$(dv $A $B ns_unclone) ns_gro+=$(dv $A $B ns_gro) batch=$(dv $A $B batch_sum)/$(dv $A $B batch_n)"
   sed 's/^/   dmesg: /' $OUT/$name.dmesg
@@ -89,8 +90,8 @@ kill $KEEPER 2>/dev/null
 rm -f "$MARK"; sync
 echo
 echo "===== xlite_gro r7 comparison (${SECS}s per mode; ratio 'p' = probe estimate; Mbit/s = $IF rx)"
-printf '%-26s %6s %7s %8s %6s %5s %7s %6s %-16s %s\n' mode ratio Mbit/s softirq% idle% trips nomerge dmesg ip_summed top3_non_merge
-while read m r mb si id tr nm dm mix top; do
-  printf '%-26s %6s %7s %8s %6s %5s %7s %6s %-16s %s\n' "$m" "$r" "$mb" "$si" "$id" "$tr" "$nm" "$dm" "$mix" "$top"
+printf '%-26s %6s %7s %8s %6s %5s %7s %6s %-16s %-18s %s\n' mode ratio Mbit/s softirq% idle% trips nomerge dmesg ip_summed headfrag/linear/truesize top3_non_merge
+while read m r mb si id tr nm dm mix skb top; do
+  printf '%-26s %6s %7s %8s %6s %5s %7s %6s %-16s %-18s %s\n' "$m" "$r" "$mb" "$si" "$id" "$tr" "$nm" "$dm" "$mix" "$skb" "$top"
 done < $OUT/table.txt
 echo "enabled=0. Counters per mode in $OUT. Never rmmod -f; reboot to unload."

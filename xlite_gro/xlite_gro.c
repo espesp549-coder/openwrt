@@ -147,6 +147,12 @@ module_param(sum_none, ulong, 0444);
 module_param(sum_unnecessary, ulong, 0444);
 module_param(sum_complete, ulong, 0444);
 module_param(sum_partial, ulong, 0444);
+static unsigned long head_frag1, head_frag0, pay_linear, pay_paged, truesize_sum;
+module_param(head_frag1, ulong, 0444);
+module_param(head_frag0, ulong, 0444);
+module_param(pay_linear, ulong, 0444);
+module_param(pay_paged, ulong, 0444);
+module_param(truesize_sum, ulong, 0444);
 module_param(flows_max, ulong, 0444);
 module_param(batch_sum, ulong, 0444);
 module_param(batch_n, ulong, 0444);
@@ -273,6 +279,9 @@ static struct xg_flow *xg_classify(struct sk_buff *skb)
 	if (!plen)
 		return NULL;			/* pure ACK: nothing to merge */
 	probe_eligible++;
+	if (skb->head_frag) head_frag1++; else head_frag0++;
+	if (skb->data_len) pay_paged++; else pay_linear++;
+	truesize_sum += skb->truesize;
 	switch (skb->ip_summed) {
 	case CHECKSUM_NONE:		sum_none++; break;
 	case CHECKSUM_UNNECESSARY:	sum_unnecessary++; break;
