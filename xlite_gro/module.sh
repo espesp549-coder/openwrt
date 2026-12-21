@@ -40,7 +40,7 @@ ${CROSS}nm -u "$OUT/xlite_gro.ko" | awk '{print $2}' | sort -u > "$OUT/nm-u.txt"
 awk '/^== exported/{f=1;next} f && NF==1{print $1}' "$DEVINFO" | sort -u > "$OUT/device-exports.txt"
 sed -n 's/^\tX(\([A-Za-z0-9_]*\), .*/\1/p' "$M/xlite_gro_fp.h" | sort -u > "$OUT/fp-functions.txt"
 # data objects and compiler-emitted helpers: not callable, so not in the R13 address list
-printf '%s\n' jiffies init_uts_ns init_net kmalloc_caches __stack_chk_guard __stack_chk_fail param_ops_int param_ops_ulong param_ops_charp __this_module | sort -u > "$OUT/data-allow.txt"
+printf '%s\n' jiffies init_uts_ns init_net kmalloc_caches __stack_chk_guard __stack_chk_fail param_ops_int param_ops_ulong param_ops_charp __this_module __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 | sort -u > "$OUT/data-allow.txt"
 while read s; do
   e=$(grep -qx "$s" "$OUT/device-exports.txt" && echo exported || echo NOT-EXPORTED)
   if grep -qx "$s" "$OUT/fp-functions.txt"; then c=R13-checked; elif grep -qx "$s" "$OUT/data-allow.txt"; then c=data/compiler; else c=UNLISTED; fi

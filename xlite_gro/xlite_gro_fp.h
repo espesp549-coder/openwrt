@@ -46,6 +46,9 @@
 	X(rtnl_is_locked, 0xc0658850UL) \
 	X(warn_slowpath_fmt, 0xc001e7c0UL) \
 	X(_test_and_set_bit, 0xc0223300UL) \
+	X(jiffies_to_msecs, 0xc0059990UL) \
+	X(dump_stack, 0xc07dd780UL) \
+	X(pskb_expand_head, 0xc063d808UL) \
 
 #define XG_FP_STATIC(X) \
 	X("ipa3_handle_rx", 0xc05b9760UL) \

@@ -90,3 +90,21 @@ The module is compiled against the G0-verified headers, so every offset below is
 - **`max_poll_us` = 5000 includes the full stack work for up to 64 packets per poll** (ip_rcv, TCP). G5 must show whether this trips under bulk load on the A7. If it does, the fix is a lower NAPI weight, not a higher limit.
 - **Attach/detach while packets flow** (test 12), **load before the device exists** (test 13), the **airplane-mode cycle** on the device (C3), and the **`dropped_detach` counter** in the panel (C4).
 - **The first load on the owner's router is with `enabled=0`,** with a 10-minute logread/dmesg capture (C1).
+
+## Revision 4 (cloned/shared skb guard)
+- **Why:** the owner's earlier test (`ethtool -K rmnet_data0 gro on`) crashed the router under load (speed rose to ~5 Mbit/s, then reboot). That matches GRO merging cloned skbs: GRO rewrites `skb_shared_info`, which clones share. Qualcomm's later rmnet copies TCP skbs on deaggregation for this reason. The owner's lab notes say deaggregation happens in IPA (`deagg_count` 0,0), so whether IPA hands over clones is unknown until measured.
+- **What changed in `xg_rx`** (right after `xg_eligible`, before probe or divert):
+  - `skb_shared(skb)` → `rx_shared++`, `RX_HANDLER_PASS` (never touch an skb someone else holds).
+  - `skb_cloned(skb)` → `rx_cloned++`; in real mode `skb_unclone(skb, GFP_ATOMIC)` gives it a private head before it can reach GRO; on allocation failure `unclone_fail++` and `RX_HANDLER_PASS`.
+  - `probe_only` only counts: it never modifies the skb.
+- **New counters (0444):** `rx_cloned`, `rx_shared`, `unclone_fail`.
+- **R13:** `pskb_expand_head` (called by the inline `skb_unclone`) added at `0xc063d808`, read from the device `/proc/kallsyms` (`c063d808 T pskb_expand_head`). `gen_fp.py` lists it too, plus `jiffies_to_msecs` and `dump_stack`, so the QEMU table matches the device table name for name.
+- **Decision rule for the owner (from test 2 / C1 in probe mode):** `rx_cloned / probe_eligible` near 0 → the guard costs nothing. Near 100% → every merged packet pays one copy; G5 test 3 and C2 must show the net CPU gain is still positive before enabling.
+- **Ordering note:** a PASS on `rx_shared` or `unclone_fail` while the queue is non-empty can reorder that one packet ahead of queued ones (same as the existing 2×max_queue bound). TCP tolerates it; both counters show how often it happens.
+
+## Files of revision 4 (use these, all from one folder)
+- `xlite_gro.c` = revision 3 (XG_FP_FILE switch for G5) + the guard above.
+- `xlite_gro_fp.h` = the loose revision-3 table (adds `jiffies_to_msecs`, `dump_stack`) + `pskb_expand_head`.
+- `module.sh` = the loose revision-3 script (allow-list adds `__aeabi_unwind_cpp_pr0/pr1`).
+- `Kbuild` = revision 3 (XG_FP for G5 builds).
+- `gen_fp.py` = revision 3 + the three names above.

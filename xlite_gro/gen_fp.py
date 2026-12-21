@@ -16,7 +16,8 @@ __dev_get_by_name rtnl_lock rtnl_unlock synchronize_net kfree_skb __pskb_pull_ta
 mod_timer del_timer init_timer_key kstrtoint kallsyms_lookup_name preempt_count_add
 preempt_count_sub __local_bh_enable_ip kmem_cache_alloc_trace kfree printk ___ratelimit
 param_get_int param_set_int param_get_ulong param_get_charp scnprintf strcmp netif_receive_skb
-msecs_to_jiffies rtnl_is_locked warn_slowpath_fmt _test_and_set_bit""".split()
+msecs_to_jiffies rtnl_is_locked warn_slowpath_fmt _test_and_set_bit
+jiffies_to_msecs dump_stack pskb_expand_head""".split()
 STATIC = ["__netif_receive_skb_core", "dev_gro_receive", "tcp4_gro_receive", "ip_rcv"]
 
 def main():
