@@ -221,7 +221,9 @@ r7b_run() { # r7b_run <label>: 60 s of 8 parallel 20 MB loops + 60 pings; prints
   wait $pids
   cnt $R/r7b_$1.b
   cat /tmp/r7b_$1_? > $R/r7b_list_$1.txt
-  local want=$(want_sha f20m.bin) n=$(wc -l < $R/r7b_list_$1.txt) ok=$(grep -c "^$want 20971520 rc=0\$" $R/r7b_list_$1.txt)
+  # want must be set in its own statement: in one "local a=.. b=$(..$a..)" line $a is still empty
+  local want; want=$(want_sha f20m.bin)
+  local n=$(wc -l < $R/r7b_list_$1.txt) ok=$(grep -c "^$want 20971520 rc=0\$" $R/r7b_list_$1.txt)
   grep -v "^$want 20971520 rc=0\$" $R/r7b_list_$1.txt | head -3 | sed "s/^/  r7b $1 bad: /" >&2
   local p99=$(sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' $R/r7b_ping_$1.txt | sort -n | awk '{a[NR]=$1} END{i=int(NR*0.99+0.999); if(i<1)i=1; print a[i]+0}')
   echo "$(ratio $(cdelta $R/r7b_$1.a $R/r7b_$1.b rx_diverted) $(cdelta $R/r7b_$1.a $R/r7b_$1.b gro_delivered)) $ok $n $p99 trips+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b trips) batch_n+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_n) batch_sum+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_sum) flows_max=$(cget flows_max)"
