@@ -572,7 +572,9 @@ static int xg_poll(struct napi_struct *napi, int budget)
 		xg_in[n++] = skb;
 	if (hold_us > 0 && n > 2) {
 		/* P3: group by flow, stable (arrival order kept inside a flow), O(n^2), n <= 128 */
-		u32 used[4] = { 0, 0, 0, 0 };	/* 32-bit words: no 64-bit shift helpers, no memset */
+		u32 used[4];	/* 32-bit words: no 64-bit shift helpers; zeroed by hand, an initializer became memset (G4) */
+
+		used[0] = 0; used[1] = 0; used[2] = 0; used[3] = 0;
 
 		for (i = 0, m = 0; i < n; i++) {
 			if (used[i >> 5] & (1U << (i & 31)))
