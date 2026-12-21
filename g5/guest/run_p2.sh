@@ -122,8 +122,11 @@ test_4() {
   local pids=""
   snap4 > $R/t4_snap_before.txt
   # per download: curl exit code and received size, then sha256 (file removed after)
-  for i in $(seq 1 50); do ( curl -s --max-time 1800 -o /tmp/t4/$i.bin http://10.0.0.1:8080/f20m.bin; echo $? > /tmp/t4/$i.rc
-    sha256sum /tmp/t4/$i.bin | cut -d' ' -f1 > /tmp/t4/$i; stat -c %s /tmp/t4/$i.bin > /tmp/t4/$i.size 2>/dev/null || echo 0 > /tmp/t4/$i.size; rm -f /tmp/t4/$i.bin ) & pids="$pids $!"; done
+  # streamed (no file kept: 50 x 20 MB would not fit the 512 MB guest's tmpfs): body -> fd 3 -> sha256sum,
+  # curl -w size -> /tmp/t4/<i>.size, curl exit code -> /tmp/t4/<i>.rc
+  for i in $(seq 1 50); do ( exec 4>/tmp/t4/$i.size
+    curl -s --max-time 1800 -w '%{size_download}' -o /dev/fd/3 http://10.0.0.1:8080/f20m.bin 3>&1 1>&4 | sha256sum | cut -d' ' -f1 > /tmp/t4/$i
+    echo ${PIPESTATUS[0]} > /tmp/t4/$i.rc ) & pids="$pids $!"; done
   wait $pids   # only the downloads: a bare wait would also wait for the lease keeper (never ends)
   snap4 > $R/t4_snap_after.txt
   for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] || echo "t4 mismatch #$i: size=$(cat /tmp/t4/$i.size) (want 20971520) curl_exit=$(cat /tmp/t4/$i.rc) sha256=$(cat /tmp/t4/$i)"; done | tee $R/t4_mismatch.txt
