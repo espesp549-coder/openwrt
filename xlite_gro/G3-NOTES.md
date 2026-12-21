@@ -135,3 +135,10 @@ The module is compiled against the G0-verified headers, so every offset below is
 - P4 poll_budget (8..64, default 64) and poll_overrun_n (default 1 = r6 behaviour); poll_overruns counts polls over max_poll_us.
 - Probe accounting is stricter than r6: a repeated IP ID (id_fixed) now counts as not mergeable.
 - New R13 symbols: local_clock, hrtimer_init, hrtimer_start, hrtimer_cancel.
+
+## Revision 8
+- Device data (r7.2 kit): probe mergeable 92% (ideal ratio ~13), but real ratio 1.78. 49% of segments carry PSH, and 3.18 tcp_gro_receive flushes at every PSH, which caps the ratio at ~2.
+- pshfix (default 0): on diverted TCP with PSH set and FIN/SYN/RST/URG clear, PSH is cleared before napi_gro_receive and th->check is fixed with csum_replace2 on the 16-bit flag word. Only for CHECKSUM_NONE (GRO checks the whole sum in software) and UNNECESSARY. COMPLETE and PARTIAL are left alone. Counter psh_cleared.
+- Linux receivers ignore PSH for delivery: data is queued and readers woken either way, and header prediction masks PSH. GRO still flushes at the end of every NAPI poll.
+- CPU time counters: the 32-bit ns sums wrapped every 4.3 s (a negative ns_gro in one device mode). They are now u64 internally, exposed as us_unclone/us_gro/us_restore in units of 1.024 us (constant shift, no division helper).
+- The r7.3 fast path was never built; r8 starts from r7.2.

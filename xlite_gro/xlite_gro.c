@@ -31,6 +31,9 @@
  * passed packet is no longer copied (G5: after a trip every cloned packet was
  * still copied), and a probe_only packet queued behind a draining queue is now
  * uncloned too.
+ * Revision 8: pshfix (clear PSH before GRO, TCP checksum fixed incrementally;
+ *   counter psh_cleared); CPU time sums kept in u64 and exposed as us_unclone,
+ *   us_gro, us_restore (units of 1.024 us): the 32-bit ns counters wrapped.
  * Revision 7.2: sort used-mask as two u32 words (the u64 shifts pulled in the
  *   libgcc helpers __aeabi_llsl/llsr, which G4 flagged as not in the R13 list).
  * Revision 7.1: flow-table hash fixed (jhash_3words, inline) so distinct flows get
@@ -107,6 +110,9 @@ module_param(min_merge_pkts, int, 0644);
 MODULE_PARM_DESC(min_merge_pkts, "packets diverted in one second before the merge ratio is judged");
 
 /* r7 P2-P4 (all off / r6 behaviour by default) */
+static int pshfix;
+module_param(pshfix, int, 0644);
+MODULE_PARM_DESC(pshfix, "1: clear TCP PSH (only if FIN/SYN/RST/URG are clear) on diverted skbs before GRO, TCP checksum fixed incrementally");
 static int idfix;
 module_param(idfix, int, 0644);
 MODULE_PARM_DESC(idfix, "1: give atomic TCP (DF) a per-flow +1 IP ID before GRO (RFC 6864 4.1)");
@@ -137,7 +143,9 @@ static unsigned long miss_new, slot_collision, seq_gap_fwd, seq_back, id_jump, i
 static unsigned long no_df, ttl_tos_diff, doff_diff, psh_set;
 static unsigned long sum_none, sum_unnecessary, sum_complete, sum_partial;
 static unsigned long flows_max, batch_sum, batch_n, batch_max;
-static unsigned long ns_unclone, ns_gro, ns_restore, idfix_rewritten, poll_overruns;
+static unsigned long us_unclone, us_gro, us_restore, idfix_rewritten, poll_overruns, psh_cleared;
+static u64 xg_ns_unclone, xg_ns_gro, xg_ns_restore;	/* r8: 64-bit sums; a 32-bit ulong of ns wrapped every 4.3 s */
+#define XG_NS_ADD(acc, out, d) do { (acc) += (d); (out) = (unsigned long)((acc) >> 10); } while (0)
 module_param(miss_new, ulong, 0444);
 module_param(slot_collision, ulong, 0444);
 module_param(seq_gap_fwd, ulong, 0444);
@@ -162,9 +170,10 @@ module_param(flows_max, ulong, 0444);
 module_param(batch_sum, ulong, 0444);
 module_param(batch_n, ulong, 0444);
 module_param(batch_max, ulong, 0444);
-module_param(ns_unclone, ulong, 0444);
-module_param(ns_gro, ulong, 0444);
-module_param(ns_restore, ulong, 0444);
+module_param(us_unclone, ulong, 0444);	/* units of 1.024 us */
+module_param(us_gro, ulong, 0444);
+module_param(us_restore, ulong, 0444);
+module_param(psh_cleared, ulong, 0444);
 module_param(idfix_rewritten, ulong, 0444);
 module_param(poll_overruns, ulong, 0444);
 static unsigned long xg_last_div, xg_last_gro;	/* lease timer snapshots */
@@ -444,7 +453,7 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 		u64 t0 = local_clock();
 		int err = skb_unclone(skb, GFP_ATOMIC);
 
-		ns_unclone += local_clock() - t0;
+		XG_NS_ADD(xg_ns_unclone, us_unclone, local_clock() - t0);
 		if (err) {
 			unclone_fail++;
 			return RX_HANDLER_PASS;
@@ -465,6 +474,30 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 			csum_replace2(&iph->check, iph->id, nid);
 			iph->id = nid;
 			idfix_rewritten++;
+		}
+	}
+	/*
+	 * r8 pshfix: tcp_gro_receive (3.18) flushes the merged skb at every PSH;
+	 * on the device 49% of segments carry PSH, which capped the ratio at ~2.
+	 * Only data segments with PSH and none of FIN/SYN/RST/URG; no other flag
+	 * is touched. The TCP checksum is fixed incrementally (csum_replace2 on
+	 * the 16-bit flag word): for CHECKSUM_NONE GRO then validates the whole
+	 * sum in software, for UNNECESSARY nothing re-checks it. CHECKSUM_COMPLETE
+	 * and PARTIAL are left alone (skb->csum would need fixing too).
+	 */
+	if (pshfix && !probe_only &&
+	    (skb->ip_summed == CHECKSUM_NONE || skb->ip_summed == CHECKSUM_UNNECESSARY)) {
+		struct iphdr *iph = (struct iphdr *)skb->data;
+		__be16 *fw = (__be16 *)((u8 *)iph + iph->ihl * 4 + 12);
+		__be16 o = *fw;
+
+		if ((o & htons(0x0008)) && !(o & htons(0x0027))) {
+			__be16 n = o & ~htons(0x0008);
+			struct tcphdr *th = (struct tcphdr *)((u8 *)iph + iph->ihl * 4);
+
+			csum_replace2(&th->check, o, n);
+			*fw = n;
+			psh_cleared++;
 		}
 	}
 	qlen = skb_queue_len(&xg_q);
@@ -492,13 +525,13 @@ static rx_handler_result_t xg_restore(struct sk_buff **pskb)
 	if (!dev) {			/* detached: never point at a departing device */
 		dropped_detach++;
 		kfree_skb(skb);
-		ns_restore += local_clock() - t0;
+		XG_NS_ADD(xg_ns_restore, us_restore, local_clock() - t0);
 		return RX_HANDLER_CONSUMED;
 	}
 	skb->dev = dev;
 	gro_delivered++;
 	xg_restoring = skb;
-	ns_restore += local_clock() - t0;
+	XG_NS_ADD(xg_ns_restore, us_restore, local_clock() - t0);
 	return RX_HANDLER_ANOTHER;
 }
 
@@ -557,7 +590,7 @@ static int xg_poll(struct napi_struct *napi, int budget)
 			napi_schedule(napi);
 	}
 	dt = local_clock() - t0;
-	ns_gro += dt;			/* napi_gro_receive + flush, includes stack delivery */
+	XG_NS_ADD(xg_ns_gro, us_gro, dt);			/* napi_gro_receive + flush, includes stack delivery */
 	if (dt > (u64)max_poll_us * 1000) {
 		poll_overruns++;
 		if (++xg_overrun_run >= ovn) {
@@ -859,7 +892,7 @@ static int __init xg_init(void)
 		return err;
 	if (max_queue < 16 || max_queue > 4096 || max_poll_us < 100 || lease_ms < 1000 ||
 	    min_ratio_x10 < 10 || min_ratio_x10 > 100 || min_merge_pkts < 100 ||
-	    idfix < 0 || idfix > 1 || hold_us < 0 || hold_us > 500 || hold_pkts < 2 || hold_pkts > 4096 ||
+	    idfix < 0 || idfix > 1 || pshfix < 0 || pshfix > 1 || hold_us < 0 || hold_us > 500 || hold_pkts < 2 || hold_pkts > 4096 ||
 	    poll_budget < 8 || poll_budget > XG_NAPI_WEIGHT || poll_overrun_n < 1 || poll_overrun_n > 100)
 		return -EINVAL;
 

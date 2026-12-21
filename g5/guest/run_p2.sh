@@ -273,6 +273,41 @@ test_R7c() {
   DMESG_OK_IF_TRIP=1 t_end $v "sha50=$n50/50 trips+=$tr poll_overruns+=$po trips_nomerge=$(cget trips_nomerge)"
 }
 
+# ---------------------------------------------------------------- r8: pshfix
+tcpcsum() { awk '/^Tcp:/{if(!h){for(i=1;i<=NF;i++)if($i=="InCsumErrors")c=i;h=1}else print (c?$c:0)}' /proc/net/snmp; }
+# sender: PSH set (tc pedit flags 0x10 -> 0x18 + csum tcp) on pure-ACK data segments from :8080
+# whose seq has bit 11 set: about every 2nd segment (1448-byte segments)
+r8_tc_on() {
+  ip netns exec srv tc qdisc add dev veth-srv root handle 1: prio
+  ip netns exec srv tc filter add dev veth-srv parent 1: protocol ip prio 1 u32 \
+    match ip protocol 6 0xff match ip sport 8080 0xffff match u8 0x10 0xff at 33 match u32 0x00000800 0x00000800 at 24 \
+    action pedit munge offset 33 u8 set 0x18 pipe action csum tcp
+}
+test_R8() {
+  t_begin R8
+  setp probe_only 0; setp min_ratio_x10 10; setp hold_pkts 32; lease_start
+  r8_tc_on
+  local hu x tag r d ok=1 ev="" c0 c1 h0 h1 R00 R01 R20 R21 frac
+  for hu in 0 200; do for x in 0 1; do
+    tag=h${hu}_p$x; setp hold_us $hu; setp pshfix $x; setp enabled 1
+    cnt $R/r8_$tag.a; c0=$(tcpcsum); h0=$(inhdr)
+    d=$(dl - http://10.0.0.1:8080/big500m.bin big500m.bin) || ok=0
+    cnt $R/r8_$tag.b; c1=$(tcpcsum); h1=$(inhdr)
+    [ $((c1 - c0)) = 0 ] && [ $((h1 - h0)) = 0 ] || ok=0
+    r=$(ratio $(cdelta $R/r8_$tag.a $R/r8_$tag.b rx_diverted) $(cdelta $R/r8_$tag.a $R/r8_$tag.b gro_delivered))
+    eval R$([ $hu = 0 ] && echo 0 || echo 2)$x=$r
+    frac=$(awk -v p=$(cdelta $R/r8_$tag.a $R/r8_$tag.b psh_set) -v e=$(cdelta $R/r8_$tag.a $R/r8_$tag.b probe_eligible) 'BEGIN{if(e>0)printf "%.0f",p*100/e; else print 0}')
+    ev="$ev | hold=$hu pshfix=$x ratio=$r psh=${frac}% psh_cleared+=$(cdelta $R/r8_$tag.a $R/r8_$tag.b psh_cleared) InCsumErrors+=$((c1 - c0)) InHdrErrors+=$((h1 - h0)) $(echo "$d" | grep -o 'ms=[0-9]* Mbit/s=[0-9]* [A-Z]*')"
+  done; done
+  setp hold_us 0; setp min_ratio_x10 20
+  local c2=$(tcpcsum) n50; n50=$(dl50 R8); echo "50 x 20 MB, pshfix=1, other params default: $n50/50"
+  [ $(( $(tcpcsum) - c2 )) = 0 ] || ok=0
+  ip netns exec srv tc qdisc del dev veth-srv root; setp pshfix 0
+  local hi=$(awk -v a=$R01 -v b=$R00 -v c=$R21 -v d=$R20 'BEGIN{if(a>b && c>d)print 1; else print 0}')
+  local v=FAIL; [ $ok = 1 ] && [ $hi = 1 ] && [ "$n50" = 50 ] && v=PASS
+  t_end $v "sender PSH on ~every 2nd segment: ratio hold0 pshfix0=$R00 pshfix1=$R01 | hold200 pshfix0=$R20 pshfix1=$R21 | sha50=$n50/50$ev"
+}
+
 # ---------------------------------------------------------------- test 5
 test_5() {
   t_begin 5
@@ -555,6 +590,7 @@ case $GROUP in
   T4X) setup_net; run_tests 0 4 ;;
   R7) setup_net; run_tests 0 R7b R7a R7c ;;
   R7AC) setup_net; ctl7a nomod; insmod $KO; echo "insmod exit=$?"; ctl7a loaded_enabled0; run_tests R7a ;;
+  R8) setup_net; run_tests 0 R8 ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
