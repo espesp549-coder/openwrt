@@ -98,14 +98,27 @@ test_3() {
 ensure_on() { [ "$(cget enabled)" = 1 ] || setp enabled 1; lease_start; }
 
 # ---------------------------------------------------------------- test 4
+snap4() { # counters, NET_RX softirq count, ksoftirqd/0 cpu ticks (utime+stime), uptime
+  local n; for n in trips rx_diverted gro_delivered rx_cloned; do echo "$n=$(cget $n)"; done
+  echo "NET_RX=$(awk '$1=="NET_RX:"{print $2}' /proc/softirqs)"
+  local k=$(pgrep -x ksoftirqd/0); echo "ksoftirqd_ticks=$(awk '{print $14+$15}' /proc/$k/stat)"
+  echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
+}
 test_4() {
   t_begin 4
   ensure_on
   local want=$(want_sha f20m.bin) i
   mkdir -p /tmp/t4; rm -f /tmp/t4/*
   local pids=""
-  for i in $(seq 1 50); do ( curl -s --max-time 1800 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/t4/$i ) & pids="$pids $!"; done
+  snap4 > $R/t4_snap_before.txt
+  # per download: curl exit code and received size, then sha256 (file removed after)
+  for i in $(seq 1 50); do ( curl -s --max-time 1800 -o /tmp/t4/$i.bin http://10.0.0.1:8080/f20m.bin; echo $? > /tmp/t4/$i.rc
+    sha256sum /tmp/t4/$i.bin | cut -d' ' -f1 > /tmp/t4/$i; stat -c %s /tmp/t4/$i.bin > /tmp/t4/$i.size 2>/dev/null || echo 0 > /tmp/t4/$i.size; rm -f /tmp/t4/$i.bin ) & pids="$pids $!"; done
   wait $pids   # only the downloads: a bare wait would also wait for the lease keeper (never ends)
+  snap4 > $R/t4_snap_after.txt
+  for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] || echo "t4 mismatch #$i: size=$(cat /tmp/t4/$i.size) (want 20971520) curl_exit=$(cat /tmp/t4/$i.rc) sha256=$(cat /tmp/t4/$i)"; done | tee $R/t4_mismatch.txt
+  echo "curl exit codes (count code): $(cat /tmp/t4/*.rc | sort | uniq -c | tr '\n' ' ')"
+  echo "-- snapshot before/after"; paste -d' ' $R/t4_snap_before.txt $R/t4_snap_after.txt | sed 's/^/   /'
   local ok=0; for i in $(seq 1 50); do [ "$(cat /tmp/t4/$i)" = "$want" ] && ok=$((ok+1)); done
   cat /tmp/t4/* | sort | uniq -c | tee $R/t4_hashes.txt
   local div=$(( $(cget rx_diverted) - $(sed -n 's/^rx_diverted=//p' $R/cnt_4_before.txt) ))
@@ -405,6 +418,7 @@ case $GROUP in
   D)   setup_net; run_tests 0 12 ;;
   E)   setup_net; run_tests 0 C2 ;;
   X10a) setup_net; run_tests 10a ;;
+  T4X) setup_net; run_tests 0 4 ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
