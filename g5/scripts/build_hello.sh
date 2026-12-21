@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs inside ubuntu:18.04. Builds hello.ko against /w/linux with the same $CROSS.
 set -euo pipefail
-apt-get update -qq && apt-get install -y -qq make gcc perl binutils >/dev/null
+for i in 1 2 3 4 5; do apt-get update -qq && apt-get install -y -qq make gcc perl binutils >/dev/null && break; echo "apt retry $i"; sleep 15; done  # transient DNS in docker
 CROSS=/work/tc/bin/arm-linux-gnueabi-
 B=/w/out/hello; rm -rf "$B"; mkdir -p "$B"; cp /w/g5/hello/hello.c /w/g5/hello/Kbuild "$B"/
 make -C /w/linux ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= M="$B" modules

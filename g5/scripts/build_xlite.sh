@@ -5,7 +5,7 @@
 # xlite_gro.c is copied unchanged; nothing is loaded here.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq make gcc perl binutils python3 >/dev/null
+for i in 1 2 3 4 5; do apt-get update -qq && apt-get install -y -qq make gcc perl binutils python3 >/dev/null && break; echo "apt retry $i"; sleep 15; done  # transient DNS in docker
 CROSS=/work/tc/bin/arm-linux-gnueabi-
 SRC=/w/xlite_gro; MAP=/w/out/kernel/System.map; OUT=/w/out/xlite
 VER=$(sed -n 's/.*UTS_VERSION "\(.*\)"/\1/p' /w/out/kernel/uts_version.txt)

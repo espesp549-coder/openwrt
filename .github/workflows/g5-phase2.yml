@@ -18,8 +18,8 @@ jobs:
       - name: Install runner tools
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static binfmt-support debootstrap e2fsprogs python3
+          for i in 1 2 3; do sudo apt-get update -qq && break; sleep 20; done
+          for i in 1 2 3; do sudo apt-get install -y -qq qemu-user-static binfmt-support debootstrap e2fsprogs python3 && break; sleep 20; done
           mkdir -p out
 
       # same cache keys as phase 1 (restore, then save right after a build)
@@ -113,8 +113,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install runner tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-arm e2fsprogs
+          for i in 1 2 3; do sudo apt-get update -qq && break; sleep 20; done
+          for i in 1 2 3; do sudo apt-get install -y -qq qemu-system-arm e2fsprogs && break; sleep 20; done
           mkdir -p out
       - uses: actions/download-artifact@v4
         with:
@@ -178,7 +178,9 @@ jobs:
             [ "$d" = all/g5-phase2-build/ ] && continue
             echo "=== $(basename $d)"; grep -hE '^(TEST |CTRL |PHASE2)' "$d/serial.log" || echo "(no serial log)"
           done | tee report.txt
-          grep -q 'TEST [^:]*: FAIL\|PHASE2\[.*\]: FAIL' report.txt && echo "G5 PHASE 2: FAIL" | tee -a report.txt || echo "G5 PHASE 2: PASS" | tee -a report.txt
+          [ "${{ needs.test.result }}" = success ] || echo "test jobs result: ${{ needs.test.result }} (FAIL)" | tee -a report.txt
+          grep -q 'PHASE2\[' report.txt || echo "no group results (FAIL)" | tee -a report.txt
+          grep -q 'TEST [^:]*: FAIL\|PHASE2\[.*\]: FAIL\|(FAIL)' report.txt && echo "G5 PHASE 2: FAIL" | tee -a report.txt || echo "G5 PHASE 2: PASS" | tee -a report.txt
           cat report.txt >> "$GITHUB_STEP_SUMMARY"
           grep -q 'G5 PHASE 2: PASS' report.txt
       - uses: actions/upload-artifact@v4

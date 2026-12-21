@@ -3,7 +3,7 @@
 # Expects the vanilla tree (no .git) at /w/linux. Writes /w/out/kernel/.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq make bc gcc perl python3 file cpio xz-utils >/dev/null
+for i in 1 2 3 4 5; do apt-get update -qq && apt-get install -y -qq make bc gcc perl python3 file cpio xz-utils >/dev/null && break; echo "apt retry $i"; sleep 15; done  # transient DNS in docker
 CROSS=/work/tc/bin/arm-linux-gnueabi-
 OUT=/w/out/kernel; mkdir -p "$OUT"
 cd /w/linux
