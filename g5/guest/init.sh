@@ -10,6 +10,7 @@ mount -o remount,rw /
 hostname g5
 ip link set lo up
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
-/opt/g5/run.sh > /dev/console 2>&1
+# phase 2 boots carry g5group=<group> on the kernel cmdline
+if grep -q "g5group=" /proc/cmdline; then /opt/g5/run_p2.sh > /dev/console 2>&1; else /opt/g5/run.sh > /dev/console 2>&1; fi
 sync; sync
 poweroff -f 2>/dev/null; busybox poweroff -f 2>/dev/null; echo o > /proc/sysrq-trigger; reboot -f

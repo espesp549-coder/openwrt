@@ -29,7 +29,7 @@ echo "## hello module"
 {
   ts=$(t)
   echo "sha256: $(sha256sum $G/mod/hello.ko)"
-  strings $G/mod/hello.ko | grep vermagic
+  echo "vermagic=$(modinfo -F vermagic $G/mod/hello.ko)"
   modinfo $G/mod/hello.ko
   echo "+ insmod"; insmod $G/mod/hello.ko; echo "insmod exit=$?"
   lsmod | grep hello

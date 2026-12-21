@@ -3,7 +3,7 @@
 # MACHINE=virt (default) or vexpress (brief's fallback, needs DTB=...).
 set -uo pipefail
 K=$1; IMG=$2; LOG=$3; TO=${4:-90m}
-APPEND="console=ttyAMA0 root=/dev/vda rw rootwait panic=5 oops=panic init=/opt/g5/init.sh"
+APPEND="console=ttyAMA0 root=/dev/vda rw rootwait panic=5 oops=panic init=/opt/g5/init.sh ${EXTRA_APPEND:-}"
 if [ "${MACHINE:-virt}" = virt ]; then
   M=(-M virt,highmem=off -cpu "${CPU:-cortex-a7}")
 else

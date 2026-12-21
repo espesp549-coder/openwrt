@@ -1,0 +1,188 @@
+name: G5 phase 2 (xlite_gro tests in QEMU, vanilla 3.18.31 ARM)
+on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: 'JSON list of test groups (A B C D E X10a X13 smoke)'
+        default: '["A","B","C","D","E","X10a","X13"]'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      TIMES: out/times.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install runner tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static binfmt-support debootstrap e2fsprogs python3
+          mkdir -p out
+
+      # same cache keys as phase 1 (restore, then save right after a build)
+      - name: Cache toolchain (binutils 2.25 + gcc 4.9.2)
+        id: tc
+        uses: actions/cache/restore@v4
+        with:
+          path: tc
+          key: tc-arm-linux-gnueabi-binutils2.25-gcc4.9.2-u1804-${{ hashFiles('g5/scripts/build_toolchain.sh') }}
+      - name: Build toolchain (ubuntu:18.04)
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          . g5/scripts/lib.sh; stage_begin toolchain
+          mkdir -p tc
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_toolchain.sh
+          stage_end toolchain
+      - name: Save toolchain cache now
+        if: steps.tc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tc
+          key: ${{ steps.tc.outputs.cache-primary-key }}
+
+      - name: Fetch vanilla v3.18.31 (non-git copy)
+        run: |
+          git clone -q --depth 1 -b v3.18.31 https://github.com/gregkh/linux linux
+          (cd linux && git log -1 --format='%H %s') | tee out/kernel_commit.txt
+          rm -rf linux/.git
+      - name: Build kernel (ubuntu:18.04)
+        run: |
+          . g5/scripts/lib.sh; stage_begin kernel_build
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_kernel.sh
+          sudo chown -R "$(id -u)" out linux
+          bash g5/scripts/check_config.sh g5/kernel/fragment.config out/kernel/config | tee out/config_check.txt
+          stage_end kernel_build
+      - name: Build hello and xlite_gro (good + test 10a variants) for the test kernel
+        run: |
+          . g5/scripts/lib.sh; stage_begin module_build
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_hello.sh
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_xlite.sh
+          sudo chown -R "$(id -u)" out
+          stage_end module_build
+
+      - name: Cache rootfs (Debian bullseye armel)
+        id: rootfs
+        uses: actions/cache/restore@v4
+        with:
+          path: rootfs-base.tar
+          key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
+      - name: Build rootfs
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        run: |
+          . g5/scripts/lib.sh; stage_begin rootfs_build
+          bash g5/scripts/build_rootfs.sh
+          sudo chown "$(id -u)" rootfs-base.tar
+          stage_end rootfs_build
+      - name: Save rootfs cache now
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rootfs-base.tar
+          key: ${{ steps.rootfs.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g5-phase2-build
+          path: |
+            out/kernel/zImage
+            out/kernel/System.map
+            out/kernel/config
+            out/kernel/uts_version.txt
+            out/kernel/kernelrelease.txt
+            out/config_check.txt
+            out/kernel_commit.txt
+            out/hello
+            out/xlite
+            out/times.txt
+          retention-days: 14
+
+  test:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(github.event.inputs.groups || '["A","B","C","D","E","X10a","X13"]') }}
+    env:
+      TIMES: out/times.txt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runner tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-arm e2fsprogs
+          mkdir -p out
+      - uses: actions/download-artifact@v4
+        with:
+          name: g5-phase2-build
+          path: out
+      - name: Restore rootfs cache (built by the build job)
+        uses: actions/cache/restore@v4
+        with:
+          path: rootfs-base.tar
+          key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
+          fail-on-cache-miss: true
+      - name: Make boot image
+        run: |
+          . g5/scripts/lib.sh; stage_begin image
+          bash g5/scripts/make_image.sh
+          stage_end image
+      - name: Boot QEMU, group ${{ matrix.group }}
+        run: |
+          . g5/scripts/lib.sh; stage_begin qemu_${{ matrix.group }}
+          export EXTRA_APPEND="g5group=${{ matrix.group }}"
+          rc=0; CPU=cortex-a7 bash g5/scripts/run_qemu.sh out/kernel/zImage out/rootfs.ext4 out/serial.log 140m || rc=$?
+          if ! grep -q '=== G5 BEGIN ===' out/serial.log; then
+            echo "cortex-a7 did not reach G5 BEGIN; fallback cortex-a15"; mv out/serial.log out/serial-a7.log; bash g5/scripts/make_image.sh
+            rc=0; CPU=cortex-a15 bash g5/scripts/run_qemu.sh out/kernel/zImage out/rootfs.ext4 out/serial.log 140m || rc=$?
+          fi
+          stage_end qemu_${{ matrix.group }}
+          exit $rc
+      - name: Extract results
+        if: always()
+        run: |
+          mkdir -p out/results
+          [ -f out/rootfs.ext4 ] && debugfs -R "rdump /opt/g5/results out/results" out/rootfs.ext4 || echo "image not readable; serial.log is the artifact"
+          sed -n '/=== G5 BEGIN ===/,/=== G5 END ===/p' out/serial.log > out/g5_console.txt 2>/dev/null || true
+          echo "== summary"; cat out/results/results/p2/summary.txt 2>/dev/null || grep -E '^TEST ' out/serial.log || true
+          grep -q "PHASE2\[${{ matrix.group }}\]: PASS" out/serial.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g5-phase2-${{ matrix.group }}
+          path: |
+            out/serial.log
+            out/serial-a7.log
+            out/g5_console.txt
+            out/results
+            out/times.txt
+            out/SHA256SUMS
+          if-no-files-found: warn
+
+  report:
+    needs: test
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: g5-phase2-*
+          path: all
+      - name: Summary of every group
+        run: |
+          for d in all/g5-phase2-*/; do
+            [ "$d" = all/g5-phase2-build/ ] && continue
+            echo "=== $(basename $d)"; grep -hE '^(TEST |PHASE2)' "$d/serial.log" || echo "(no serial log)"
+          done | tee report.txt
+          grep -q 'TEST [^:]*: FAIL\|PHASE2\[.*\]: FAIL' report.txt && echo "G5 PHASE 2: FAIL" | tee -a report.txt || echo "G5 PHASE 2: PASS" | tee -a report.txt
+          cat report.txt >> "$GITHUB_STEP_SUMMARY"
+          grep -q 'G5 PHASE 2: PASS' report.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g5-phase2-report
+          path: report.txt

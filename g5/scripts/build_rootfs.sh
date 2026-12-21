@@ -9,7 +9,8 @@ PKGS=iproute2,iptables,ethtool,iperf3,python3,openssl,curl,tcpdump,kmod,procps,b
 sudo apt-get install -y -qq debian-archive-keyring >/dev/null
 KR=/usr/share/keyrings/debian-archive-keyring.gpg
 MIRROR=""
-for m in http://deb.debian.org/debian http://archive.debian.org/debian; do
+# G5_MIRRORS overrides the list (local runs behind an HTTPS-only proxy use https://).
+for m in ${G5_MIRRORS:-http://deb.debian.org/debian http://archive.debian.org/debian}; do
   sudo rm -rf "$DIR"; mkdir -p "$DIR"
   if sudo debootstrap --arch=armel --foreign --variant=minbase --keyring=$KR --include=$PKGS bullseye "$DIR" "$m"; then MIRROR=$m; break; fi
   echo "debootstrap failed with $m"

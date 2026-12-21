@@ -94,6 +94,7 @@ jobs:
 
       - name: Config fragment check
         run: |
+          set -o pipefail
           sudo chown -R "$(id -u)" out linux
           bash g5/scripts/check_config.sh g5/kernel/fragment.config out/kernel/config | tee out/config_check.txt
           echo "--- extra options (not in brief)"; bash g5/scripts/check_config.sh g5/kernel/extra.config out/kernel/config | tee out/config_check_extra.txt || true

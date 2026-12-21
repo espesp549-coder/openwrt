@@ -4,8 +4,14 @@ set -euxo pipefail
 R=$PWD/rootfs-stage; sudo rm -rf "$R"; mkdir -p "$R"
 sudo tar -C "$R" -xf rootfs-base.tar
 sudo mkdir -p "$R/opt/g5/results" "$R/opt/g5/mod" "$R/srv/g5"
-sudo cp g5/guest/*.sh "$R/opt/g5/"; sudo chmod 755 "$R"/opt/g5/*.sh
+sudo cp g5/guest/*.sh g5/guest/*.py "$R/opt/g5/"; sudo chmod 755 "$R"/opt/g5/*.sh "$R"/opt/g5/*.py
 sudo cp out/hello/hello.ko "$R/opt/g5/mod/"
+# phase 2: xlite_gro builds for the test kernel (good one + test 10a variants), if built
+if [ -f out/xlite/good/xlite_gro.ko ]; then
+  sudo cp out/xlite/good/xlite_gro.ko "$R/opt/g5/mod/"
+  for v in corrupt_ip_rcv corrupt_napi_gro_receive wrong_version; do
+    sudo mkdir -p "$R/opt/g5/mod/$v"; sudo cp "out/xlite/$v/xlite_gro.ko" "$R/opt/g5/mod/$v/"; done
+fi
 # test data, made on the runner (TCG would take ages): 1 GB, 500 MB, 20 MB random
 sudo dd if=/dev/urandom of="$R/srv/g5/big1g.bin"   bs=1M count=1024 status=none
 sudo dd if=/dev/urandom of="$R/srv/g5/big500m.bin" bs=1M count=500  status=none
