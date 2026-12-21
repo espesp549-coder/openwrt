@@ -4,7 +4,7 @@ on:
     inputs:
       groups:
         description: 'JSON list of test groups (A B C D E X10a X13 smoke)'
-        default: '["A","B","C","D","E","X10a","X13"]'
+        default: '["A","B","C","D","E","X10a","X13","T4C"]'
 
 jobs:
   build:
@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(github.event.inputs.groups || '["A","B","C","D","E","X10a","X13"]') }}
+        group: ${{ fromJSON(github.event.inputs.groups || '["A","B","C","D","E","X10a","X13","T4C"]') }}
     env:
       TIMES: out/times.txt
     steps:
@@ -176,7 +176,7 @@ jobs:
         run: |
           for d in all/g5-phase2-*/; do
             [ "$d" = all/g5-phase2-build/ ] && continue
-            echo "=== $(basename $d)"; grep -hE '^(TEST |PHASE2)' "$d/serial.log" || echo "(no serial log)"
+            echo "=== $(basename $d)"; grep -hE '^(TEST |CTRL |PHASE2)' "$d/serial.log" || echo "(no serial log)"
           done | tee report.txt
           grep -q 'TEST [^:]*: FAIL\|PHASE2\[.*\]: FAIL' report.txt && echo "G5 PHASE 2: FAIL" | tee -a report.txt || echo "G5 PHASE 2: PASS" | tee -a report.txt
           cat report.txt >> "$GITHUB_STEP_SUMMARY"

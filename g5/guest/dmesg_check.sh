@@ -1,7 +1,8 @@
 #!/bin/sh
 # dmesg_check.sh start <id>  : write a marker to the kernel log
+# Pattern: brief 5.5 plus (approved addition, outside the brief) rcu_preempt stalls, RT throttling, hrtimer interrupt took.
 # dmesg_check.sh check <id>  : PASS/FAIL on the log since that marker (FAIL on any match)
-PAT='local_softirq_pending|BUG:|kernel BUG|Oops|WARNING:|soft lockup|softlockup|hung_task|INFO: task|waiting for .* to become free|scheduling while atomic|sleeping function called|Unable to handle kernel'
+PAT='local_softirq_pending|BUG:|kernel BUG|Oops|WARNING:|soft lockup|softlockup|hung_task|INFO: task|waiting for .* to become free|scheduling while atomic|sleeping function called|Unable to handle kernel|rcu_preempt detected stalls|RT throttling|hrtimer: interrupt took'
 case "$1" in
   start) echo "G5MARK start $2" > /dev/kmsg ;;
   check)

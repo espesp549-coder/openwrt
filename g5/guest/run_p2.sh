@@ -91,7 +91,8 @@ test_3() {
   local ok=$(awk -v r=$ratio 'BEGIN{print (r>4)?1:0}')
   local v=FAIL; [ $m = 0 ] && [ $ok = 1 ] && v=PASS
   # stays enabled (lease keeper running) for tests 4 and 5
-  t_end $v "dl_on: $(cat $R/t3_dl_on.txt) rx_diverted+=$div gro_delivered+=$del ratio=$ratio (>4) trips+=$tr rx_cloned+=$cl rx_shared+=$sh unclone_fail+=$uf | iperf3 off=$(cat $R/t3_rate_off.txt) on=$(cat $R/t3_rate_on.txt) Mbit/s | cpu iperf off: $(cat $R/cpu_t3_off_iperf.txt) | cpu iperf on: $(cat $R/cpu_t3_on_iperf.txt) | cpu dl off: $(cat $R/cpu_t3_off_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_off.txt) ms) | cpu dl on: $(cat $R/cpu_t3_on_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_on.txt) ms)"
+  echo "NOTE (QEMU limits): sender and receiver share the single vCPU (each veth xmit is processed in softirq before the next segment is sent), and TCP transmits clones, so neither the merge ratio nor rx_cloned in QEMU predicts the device."
+  t_end $v "NOTE: single vCPU shared by sender and receiver (each veth xmit runs in softirq before the next segment) and TCP sends clones: merge ratio and rx_cloned here do not predict the device | dl_on: $(cat $R/t3_dl_on.txt) rx_diverted+=$div gro_delivered+=$del ratio=$ratio (>4) trips+=$tr rx_cloned+=$cl rx_shared+=$sh unclone_fail+=$uf | iperf3 off=$(cat $R/t3_rate_off.txt) on=$(cat $R/t3_rate_on.txt) Mbit/s | cpu iperf off: $(cat $R/cpu_t3_off_iperf.txt) | cpu iperf on: $(cat $R/cpu_t3_on_iperf.txt) | cpu dl off: $(cat $R/cpu_t3_off_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_off.txt) ms) | cpu dl on: $(cat $R/cpu_t3_on_dl.txt) ($(sed 's/.*ms=\([0-9]*\).*/\1/' $R/t3_dl_on.txt) ms)"
 }
 
 ensure_on() { [ "$(cget enabled)" = 1 ] || setp enabled 1; lease_start; }
@@ -110,6 +111,21 @@ test_4() {
   local div=$(( $(cget rx_diverted) - $(sed -n 's/^rx_diverted=//p' $R/cnt_4_before.txt) ))
   local v=FAIL; [ $ok = 50 ] && v=PASS
   t_end $v "sha256 match $ok/50 (want $want) rx_diverted+=$div enabled=$(cget enabled)"
+}
+
+# ---------------------------------------------------------------- test 4 control (approved addition, outside the brief)
+# ctl4 <label>: the same 50 parallel 20 MB downloads; reports stall messages in dmesg (no verdict on the module)
+ctl4() {
+  local lab=$1 want=$(want_sha f20m.bin) i pids="" ok=0
+  $G/dmesg_check.sh start "ctl4_$lab"
+  mkdir -p /tmp/c4; rm -f /tmp/c4/*
+  for i in $(seq 1 50); do ( curl -s --max-time 1800 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/c4/$i ) & pids="$pids $!"; done
+  wait $pids
+  for i in $(seq 1 50); do [ "$(cat /tmp/c4/$i)" = "$want" ] && ok=$((ok+1)); done
+  local m=$(dmesg | awk -v k="G5MARK start ctl4_$lab" 'index($0,k){on=1;next} on')
+  local rc=$(echo "$m" | grep -c 'rcu_preempt detected stalls') rt=$(echo "$m" | grep -c 'RT throttling') hr=$(echo "$m" | grep -c 'hrtimer: interrupt took')
+  echo "$m" | grep -E 'rcu_preempt|RT throttling|hrtimer' | head -5
+  echo "CTRL 4[$lab]: sha256 $ok/50 rcu_preempt_stalls=$rc rt_throttling=$rt hrtimer_interrupt_took=$hr module=$(lsmod | grep -q '^xlite_gro' && echo loaded || echo not-loaded) enabled=$(cget enabled 2>/dev/null || echo -)" | tee -a $S
 }
 
 # ---------------------------------------------------------------- test 5
@@ -389,6 +405,7 @@ case $GROUP in
   D)   setup_net; run_tests 0 12 ;;
   E)   setup_net; run_tests 0 C2 ;;
   X10a) setup_net; run_tests 10a ;;
+  T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
   *) echo "unknown group [$GROUP]" ;;
