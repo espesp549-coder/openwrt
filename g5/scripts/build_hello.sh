@@ -8,4 +8,8 @@ make -C /w/linux ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= M="$B" modules
 VM=$(strings "$B/hello.ko" | grep '^vermagic=')
 echo "$VM" | tee "$B/vermagic.txt"
 sha256sum "$B/hello.ko" | tee "$B/hello.ko.sha256"
-[ "$VM" = "vermagic=3.18.31 preempt mod_unload ARMv7 p2v8" ] || { echo "FAIL: unexpected vermagic"; exit 1; }
+# The kernel writes vermagic with a trailing space ("... p2v8 "), as G4 also saw on the
+# device module: compare without trailing spaces.
+VMT=$(echo "$VM" | sed 's/[[:space:]]*$//')
+[ "$VMT" = "vermagic=3.18.31 preempt mod_unload ARMv7 p2v8" ] || { echo "FAIL: unexpected vermagic [$VM]"; exit 1; }
+echo "vermagic OK"
