@@ -31,6 +31,12 @@
  * passed packet is no longer copied (G5: after a trip every cloned packet was
  * still copied), and a probe_only packet queued behind a draining queue is now
  * uncloned too.
+ * Revision 7: P1 diagnostics (non-merge reasons, ip_summed mix, active flows,
+ * rmnet batch, CPU ns via local_clock); P2 idfix (per-flow IP ID for atomic
+ * TCP, RFC 6864 4.1); P3 hold-and-sort in our queue (hrtimer, hold_us/
+ * hold_pkts, stable flow grouping); P4 poll_budget and poll_overrun_n.
+ * All new behaviour is off by default (r6 behaviour); new R13 symbols:
+ * local_clock, hrtimer_init, hrtimer_start, hrtimer_cancel.
  */
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -43,6 +49,9 @@
 #include <linux/if_arp.h>
 #include <linux/rtnetlink.h>
 #include <linux/timer.h>
+#include <linux/hrtimer.h>
+#include <linux/sched.h>
+#include <net/checksum.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/kallsyms.h>
@@ -92,6 +101,23 @@ static int min_merge_pkts = 2000;
 module_param(min_merge_pkts, int, 0644);
 MODULE_PARM_DESC(min_merge_pkts, "packets diverted in one second before the merge ratio is judged");
 
+/* r7 P2-P4 (all off / r6 behaviour by default) */
+static int idfix;
+module_param(idfix, int, 0644);
+MODULE_PARM_DESC(idfix, "1: give atomic TCP (DF) a per-flow +1 IP ID before GRO (RFC 6864 4.1)");
+static int hold_us;
+module_param(hold_us, int, 0644);
+MODULE_PARM_DESC(hold_us, "0: off; 1-500: hold our queue up to this long (or hold_pkts) and group it by flow");
+static int hold_pkts = 32;
+module_param(hold_pkts, int, 0644);
+MODULE_PARM_DESC(hold_pkts, "with hold_us: schedule the poll once this many packets are queued");
+static int poll_budget = XG_NAPI_WEIGHT;
+module_param(poll_budget, int, 0644);
+MODULE_PARM_DESC(poll_budget, "packets per poll (8-64)");
+static int poll_overrun_n = 1;
+module_param(poll_overrun_n, int, 0644);
+MODULE_PARM_DESC(poll_overrun_n, "trip after this many consecutive polls over max_poll_us (1 = r6)");
+
 static int lease_ms = 15000;
 module_param(lease_ms, int, 0644);
 MODULE_PARM_DESC(lease_ms, "stop diverting if renew is not written within this time");
@@ -101,6 +127,35 @@ static unsigned long rx_seen, rx_diverted, gro_delivered, trips, lease_expired;
 static unsigned long attach_cnt, detach_cnt, attach_fail, dropped_detach, probe_mergeable, probe_eligible;
 static unsigned long rx_cloned, rx_shared, unclone_fail;
 static unsigned long trips_nomerge;
+/* r7 P1 diagnostics (0444) */
+static unsigned long miss_new, slot_collision, seq_gap_fwd, seq_back, id_jump, id_fixed;
+static unsigned long no_df, ttl_tos_diff, doff_diff, psh_set;
+static unsigned long sum_none, sum_unnecessary, sum_complete, sum_partial;
+static unsigned long flows_max, batch_sum, batch_n, batch_max;
+static unsigned long ns_unclone, ns_gro, ns_restore, idfix_rewritten, poll_overruns;
+module_param(miss_new, ulong, 0444);
+module_param(slot_collision, ulong, 0444);
+module_param(seq_gap_fwd, ulong, 0444);
+module_param(seq_back, ulong, 0444);
+module_param(id_jump, ulong, 0444);
+module_param(id_fixed, ulong, 0444);
+module_param(no_df, ulong, 0444);
+module_param(ttl_tos_diff, ulong, 0444);
+module_param(doff_diff, ulong, 0444);
+module_param(psh_set, ulong, 0444);
+module_param(sum_none, ulong, 0444);
+module_param(sum_unnecessary, ulong, 0444);
+module_param(sum_complete, ulong, 0444);
+module_param(sum_partial, ulong, 0444);
+module_param(flows_max, ulong, 0444);
+module_param(batch_sum, ulong, 0444);
+module_param(batch_n, ulong, 0444);
+module_param(batch_max, ulong, 0444);
+module_param(ns_unclone, ulong, 0444);
+module_param(ns_gro, ulong, 0444);
+module_param(ns_restore, ulong, 0444);
+module_param(idfix_rewritten, ulong, 0444);
+module_param(poll_overruns, ulong, 0444);
 static unsigned long xg_last_div, xg_last_gro;	/* lease timer snapshots */
 module_param(rx_seen, ulong, 0444);
 module_param(rx_diverted, ulong, 0444);
@@ -135,15 +190,24 @@ static int xg_divert;			/* diverting now (cleared by trips and lease) */
 static unsigned long xg_last_renew;	/* jiffies */
 static struct timer_list xg_lease_timer;
 
-struct xg_flow {			/* probe_mergeable: last packet of a flow */
+struct xg_flow {			/* last packet of a flow (probe, P1 reasons, idfix) */
 	__be32 saddr, daddr;
 	__be32 ports;
 	u32 next_seq;
-	u16 id;
-	u8 doff;
+	u32 sec;			/* xg_sec when last touched (active flows per second) */
+	u16 id;				/* last original IP ID */
+	u16 fixid;			/* idfix: last IP ID handed to GRO */
+	u8 doff, ttl, tos;
 	u8 valid;
 };
 static struct xg_flow xg_flows[XG_PROBE_SLOTS];
+static u32 xg_sec = 1;
+static unsigned long xg_flows_now;
+static unsigned int xg_batch;		/* eligible rx_handler calls since the last poll */
+static int xg_overrun_run;		/* consecutive polls over max_poll_us */
+static int xg_hold_armed;		/* P3 hold timer pending */
+static struct hrtimer xg_hold_timer;
+#define XG_KEY(s)	(*(u16 *)&(s)->cb[46])	/* flow slot, set before queueing, read before GRO */
 
 /* ---- helpers --------------------------------------------------------------- */
 
@@ -154,6 +218,8 @@ static void xg_trip(const char *why)
 	xg_divert = 0;
 	trips++;
 	pr_warn_ratelimited("xlite_gro: trip (%s), diverting stopped\n", why);
+	if (!skb_queue_empty(&xg_q))
+		napi_schedule(xg_napi);	/* r7: a held queue drains now (softirq context) */
 }
 
 /*
@@ -177,12 +243,14 @@ static bool xg_eligible(struct sk_buff *skb)
 }
 
 /*
- * probe_only: count packets that GRO could merge with the previous packet of
- * the same flow (same 4-tuple, contiguous sequence, IP ID equal or +1 with DF,
- * same TCP header length; af_inet.c 1394-1397, tcp_offload.c). O(1), no
- * allocation, the skb is not changed.
+ * P1 (r7): classify every eligible TCP segment with payload against the
+ * previous packet of its flow, with the 3.18 GRO rules (inet_gro_receive: IP
+ * ID exactly +1, same TTL and TOS; tcp_gro_receive: contiguous sequence, same
+ * header length). One reason per packet, the first rule that fails. O(1), no
+ * allocation, the skb is not changed. Returns the flow slot (NULL: no payload
+ * or headers not pullable).
  */
-static void xg_probe(struct sk_buff *skb)
+static struct xg_flow *xg_classify(struct sk_buff *skb)
 {
 	const struct iphdr *iph;
 	const struct tcphdr *th;
@@ -191,19 +259,28 @@ static void xg_probe(struct sk_buff *skb)
 	__be32 saddr, daddr, ports;
 	u32 seq, h;
 	u16 id;
+	bool ok = true;
 
 	if (!pskb_may_pull(skb, sizeof(struct iphdr) + sizeof(struct tcphdr)))
-		return;
+		return NULL;
 	iph = (const struct iphdr *)skb->data;
 	th = (const struct tcphdr *)(skb->data + sizeof(struct iphdr));
 	thlen = th->doff * 4;
 	if (thlen < sizeof(struct tcphdr) ||
 	    (unsigned int)ntohs(iph->tot_len) < sizeof(struct iphdr) + thlen)
-		return;
+		return NULL;
 	plen = (unsigned int)ntohs(iph->tot_len) - sizeof(struct iphdr) - thlen;
 	if (!plen)
-		return;				/* pure ACK: nothing to merge */
+		return NULL;			/* pure ACK: nothing to merge */
 	probe_eligible++;
+	switch (skb->ip_summed) {
+	case CHECKSUM_NONE:		sum_none++; break;
+	case CHECKSUM_UNNECESSARY:	sum_unnecessary++; break;
+	case CHECKSUM_COMPLETE:		sum_complete++; break;
+	default:			sum_partial++; break;
+	}
+	if (th->psh)
+		psh_set++;
 	/* skb->data may be only 2-byte aligned: 32-bit fields via get_unaligned */
 	saddr = get_unaligned(&iph->saddr);
 	daddr = get_unaligned(&iph->daddr);
@@ -213,18 +290,100 @@ static void xg_probe(struct sk_buff *skb)
 	h = (__force u32)saddr ^ (__force u32)daddr ^ (__force u32)ports;
 	h ^= h >> 16;
 	f = &xg_flows[h & (XG_PROBE_SLOTS - 1)];
-	if (f->valid && f->saddr == saddr && f->daddr == daddr &&
-	    f->ports == ports && f->next_seq == seq &&
-	    f->doff == th->doff && (iph->frag_off & htons(IP_DF)) &&
-	    (id == f->id || id == (u16)(f->id + 1)))
+	if (f->sec != xg_sec) {
+		f->sec = xg_sec;
+		xg_flows_now++;
+	}
+	if (!f->valid) {
+		miss_new++;
+		goto new_flow;
+	}
+	if (f->saddr != saddr || f->daddr != daddr || f->ports != ports) {
+		slot_collision++;
+		goto new_flow;
+	}
+	if (seq != f->next_seq) {
+		if ((s32)(seq - f->next_seq) > 0)
+			seq_gap_fwd++;
+		else
+			seq_back++;
+		ok = false;
+	} else if (!(iph->frag_off & htons(IP_DF))) {
+		no_df++;
+		ok = false;
+	} else if (id == f->id) {
+		id_fixed++;
+		ok = false;
+	} else if (id != (u16)(f->id + 1)) {
+		id_jump++;
+		ok = false;
+	} else if (iph->ttl != f->ttl || iph->tos != f->tos) {
+		ttl_tos_diff++;
+		ok = false;
+	} else if (th->doff != f->doff) {
+		doff_diff++;
+		ok = false;
+	}
+	if (ok)
 		probe_mergeable++;
+	f->fixid++;			/* idfix: next ID of this flow */
+	goto update;
+new_flow:
 	f->saddr = saddr;
 	f->daddr = daddr;
 	f->ports = ports;
+	f->fixid = id;			/* idfix: the first packet keeps its ID */
+	f->valid = 1;
+update:
 	f->next_seq = seq + plen;
 	f->id = id;
 	f->doff = th->doff;
-	f->valid = 1;
+	f->ttl = iph->ttl;
+	f->tos = iph->tos;
+	return f;
+}
+
+/* ---- P3 hold timer (hardirq: only schedules our NAPI) ---------------------- */
+
+static enum hrtimer_restart xg_hold_fn(struct hrtimer *t)
+{
+	(void)t;
+	xg_hold_armed = 0;
+	napi_schedule(xg_napi);
+	return HRTIMER_NORESTART;
+}
+
+/*
+ * Called with the queue length after queueing (softirq). Without hold (r6
+ * behaviour) schedule on the 0->1 transition. With hold_us > 0 and diverting,
+ * the first packet arms the hold timer and the poll is scheduled when the
+ * timer fires or hold_pkts are queued (whichever first). A trip or lease expiry
+ * schedules at once (xg_trip, xg_lease_fn).
+ */
+static void xg_kick(unsigned int n)
+{
+	int hus = hold_us, hp = hold_pkts;
+
+	if (hus <= 0 || !xg_divert) {
+		if (n == 1 || xg_hold_armed) {
+			xg_hold_armed = 0;
+			napi_schedule(xg_napi);
+		}
+		return;
+	}
+	if (hus > 500)
+		hus = 500;
+	if (hp < 2)
+		hp = 2;
+	if (hp > max_queue)
+		hp = max_queue;
+	if (n >= (unsigned int)hp) {
+		xg_hold_armed = 0;	/* a late timer only schedules again: harmless */
+		napi_schedule(xg_napi);
+	} else if (n == 1 && !xg_hold_armed) {
+		xg_hold_armed = 1;
+		hrtimer_start(&xg_hold_timer, ns_to_ktime((u64)hus * 1000), HRTIMER_MODE_REL);
+	}
 }
 
 /* ---- rx_handler on rmnet_data0 -------------------------------------------- */
@@ -232,6 +391,7 @@ static void xg_probe(struct sk_buff *skb)
 static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 {
 	struct sk_buff *skb = *pskb;
+	struct xg_flow *f;
 	unsigned int qlen;
 
 	if (skb == xg_restoring) {	/* our own skb, second round after xg_restore */
@@ -244,8 +404,7 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 	/*
 	 * R4: GRO must never see a cloned or shared skb. It rewrites skb_shared_info
 	 * (frags, gso fields), which clones share, so merging one corrupts the other
-	 * copy: the crash seen with `ethtool -K rmnet_data0 gro on` on this kernel
-	 * (Qualcomm later copies TCP skbs on deaggregation for this reason).
+	 * copy: the crash seen with `ethtool -K rmnet_data0 gro on` on this kernel.
 	 * Shared (users > 1): someone else holds this exact skb, never touch it.
 	 * Cloned: counted here; given a private head below only if it is queued (r6).
 	 */
@@ -255,22 +414,42 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 	}
 	if (unlikely(skb_cloned(skb)))
 		rx_cloned++;
+	f = xg_classify(skb);		/* P1: always counted, probe and real */
+	xg_batch++;
 	if (probe_only) {
-		xg_probe(skb);
 		if (skb_queue_empty(&xg_q))
 			return RX_HANDLER_PASS;
 		/* queue still draining from an earlier real-mode period: keep order */
 	} else if (!xg_divert && skb_queue_empty(&xg_q)) {
 		return RX_HANDLER_PASS;
 	}
+	/* r6: every skb queued for GRO gets a private head, in any mode; a passed one is untouched */
+	if (unlikely(skb_cloned(skb))) {
+		u64 t0 = local_clock();
+		int err = skb_unclone(skb, GFP_ATOMIC);
+
+		ns_unclone += local_clock() - t0;
+		if (err) {
+			unclone_fail++;
+			return RX_HANDLER_PASS;
+		}
+	}
 	/*
-	 * r6: every skb queued for GRO gets a private head, in any mode (also a
-	 * probe_only packet queued behind a draining queue, which r4/r5 missed);
-	 * a packet that passes is untouched and not copied.
+	 * P2 idfix: atomic datagrams only (DF=1, MF=0, offset 0; ihl=5 by
+	 * xg_eligible). RFC 6864 4.1: their IP ID carries no meaning. The header
+	 * is private here (not cloned). csum_replace2 keeps the IP header sum, so
+	 * the IP checksum stays valid and a CHECKSUM_COMPLETE skb->csum stays
+	 * right. The TCP checksum does not cover the IP ID and is not touched.
 	 */
-	if (unlikely(skb_cloned(skb)) && skb_unclone(skb, GFP_ATOMIC)) {
-		unclone_fail++;
-		return RX_HANDLER_PASS;
+	if (idfix && f && !probe_only) {
+		struct iphdr *iph = (struct iphdr *)skb->data;
+		__be16 nid = htons(f->fixid);
+
+		if ((iph->frag_off & htons(IP_DF | IP_MF | IP_OFFSET)) == htons(IP_DF) && iph->id != nid) {
+			csum_replace2(&iph->check, iph->id, nid);
+			iph->id = nid;
+			idfix_rewritten++;
+		}
 	}
 	qlen = skb_queue_len(&xg_q);
 	if (qlen >= (unsigned int)max_queue) {
@@ -278,11 +457,11 @@ static rx_handler_result_t xg_rx(struct sk_buff **pskb)
 		if (qlen >= 2 * (unsigned int)max_queue)
 			return RX_HANDLER_PASS;	/* hard bound on memory */
 	}
+	XG_KEY(skb) = f ? (u16)(f - xg_flows) : XG_PROBE_SLOTS;
 	skb->dev = xg_dev;
 	__skb_queue_tail(&xg_q, skb);
 	rx_diverted++;
-	if (!qlen)
-		napi_schedule(xg_napi);	/* NET_RX softirq: R7 holds */
+	xg_kick(qlen + 1);		/* NET_RX softirq: R7 holds */
 	return RX_HANDLER_CONSUMED;
 }
 
@@ -292,43 +471,87 @@ static rx_handler_result_t xg_restore(struct sk_buff **pskb)
 {
 	struct sk_buff *skb = *pskb;
 	struct net_device *dev = xg_attached;
+	u64 t0 = local_clock();
 
 	if (!dev) {			/* detached: never point at a departing device */
 		dropped_detach++;
 		kfree_skb(skb);
+		ns_restore += local_clock() - t0;
 		return RX_HANDLER_CONSUMED;
 	}
 	skb->dev = dev;
 	gro_delivered++;
 	xg_restoring = skb;
+	ns_restore += local_clock() - t0;
 	return RX_HANDLER_ANOTHER;
 }
 
 /* ---- NAPI poll -------------------------------------------------------------- */
 
+static struct sk_buff *xg_in[XG_NAPI_WEIGHT], *xg_out[XG_NAPI_WEIGHT];	/* NET_RX only, UP */
+
 static int xg_poll(struct napi_struct *napi, int budget)
 {
-	struct sk_buff *skb;
-	ktime_t t0 = ktime_get();
-	int work = 0;
+	struct sk_buff *skb, **v = xg_in;
+	u64 t0 = local_clock(), dt;
+	int lim = poll_budget, n = 0, i, j, m;
+	int ovn = poll_overrun_n < 1 ? 1 : poll_overrun_n;
 
-	while (work < budget && (skb = __skb_dequeue(&xg_q)) != NULL) {
-		napi_gro_receive(napi, skb);
-		work++;
+	if (xg_batch) {			/* P1: rmnet batch between our polls */
+		batch_sum += xg_batch;
+		batch_n++;
+		if (xg_batch > batch_max)
+			batch_max = xg_batch;
+		xg_batch = 0;
 	}
-	if (work < budget) {
+	if (lim < 8)
+		lim = 8;
+	if (lim > budget)
+		lim = budget;
+	if (lim > XG_NAPI_WEIGHT)
+		lim = XG_NAPI_WEIGHT;
+	while (n < lim && (skb = __skb_dequeue(&xg_q)) != NULL)
+		xg_in[n++] = skb;
+	if (hold_us > 0 && n > 2) {
+		/* P3: group by flow, stable (arrival order kept inside a flow), O(n^2), n <= 64 */
+		u64 used = 0;
+
+		for (i = 0, m = 0; i < n; i++) {
+			if (used & (1ULL << i))
+				continue;
+			for (j = i; j < n; j++) {
+				if (!(used & (1ULL << j)) && XG_KEY(xg_in[j]) == XG_KEY(xg_in[i])) {
+					xg_out[m++] = xg_in[j];
+					used |= 1ULL << j;
+				}
+			}
+		}
+		v = xg_out;
+	}
+	for (i = 0; i < n; i++)
+		napi_gro_receive(napi, v[i]);
+	if (n < budget) {
 		napi_complete(napi);	/* flushes GRO; delivery goes through xg_restore */
 		/*
-		 * xg_rx schedules only on the 0->1 queue transition: if anything was
-		 * queued after the loop, schedule again so the queue can never be left
-		 * with no NAPI pending (F1). NET_RX softirq context: R7 holds.
+		 * xg_rx schedules only on the 0->1 queue transition (or on hold): if
+		 * anything is still queued, schedule again so the queue can never be
+		 * left with no NAPI pending (F1). NET_RX softirq context: R7 holds.
 		 */
 		if (!skb_queue_empty(&xg_q))
 			napi_schedule(napi);
 	}
-	if (ktime_to_ns(ktime_sub(ktime_get(), t0)) > (s64)max_poll_us * 1000)
-		xg_trip("max_poll_us");
-	return work;
+	dt = local_clock() - t0;
+	ns_gro += dt;			/* napi_gro_receive + flush, includes stack delivery */
+	if (dt > (u64)max_poll_us * 1000) {
+		poll_overruns++;
+		if (++xg_overrun_run >= ovn) {
+			xg_overrun_run = 0;
+			xg_trip("max_poll_us");
+		}
+	} else {
+		xg_overrun_run = 0;
+	}
+	return n;
 }
 
 /* ---- attach / detach (process context, rtnl held) ------------------------- */
@@ -366,6 +589,8 @@ static void xg_detach(void)
 		return;
 	xg_divert = 0;
 	netdev_rx_handler_unregister(dev);	/* waits in synchronize_net */
+	hrtimer_cancel(&xg_hold_timer);	/* r7: no late poll schedule for a departing device */
+	xg_hold_armed = 0;
 	local_bh_disable();
 	xg_attached = NULL;
 	xg_restoring = NULL;
@@ -411,6 +636,10 @@ static void xg_lease_fn(unsigned long data)
 	(void)data;
 	if (!xg_want)
 		return;
+	if (xg_flows_now > flows_max)	/* P1: distinct active flows in the last second */
+		flows_max = xg_flows_now;
+	xg_flows_now = 0;
+	xg_sec++;
 	/*
 	 * R5 no-benefit trip: if the last second diverted enough packets but GRO
 	 * merged them less than min_ratio_x10/10 on average, the module only adds
@@ -613,11 +842,15 @@ static int __init xg_init(void)
 	if (err)
 		return err;
 	if (max_queue < 16 || max_queue > 4096 || max_poll_us < 100 || lease_ms < 1000 ||
-	    min_ratio_x10 < 10 || min_ratio_x10 > 100 || min_merge_pkts < 100)
+	    min_ratio_x10 < 10 || min_ratio_x10 > 100 || min_merge_pkts < 100 ||
+	    idfix < 0 || idfix > 1 || hold_us < 0 || hold_us > 500 || hold_pkts < 2 || hold_pkts > 4096 ||
+	    poll_budget < 8 || poll_budget > XG_NAPI_WEIGHT || poll_overrun_n < 1 || poll_overrun_n > 100)
 		return -EINVAL;
 
 	__skb_queue_head_init(&xg_q);
 	setup_timer(&xg_lease_timer, xg_lease_fn, 0);
+	hrtimer_init(&xg_hold_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	xg_hold_timer.function = xg_hold_fn;
 
 	xg_napi = kzalloc(sizeof(*xg_napi) + 256, GFP_KERNEL);
 	if (!xg_napi)

@@ -165,6 +165,87 @@ ctl4() {
   echo "CTRL 4[$lab]: sha256 $ok/50 rcu_preempt_stalls=$rc rt_throttling=$rt hrtimer_interrupt_took=$hr module=$(lsmod | grep -q '^xlite_gro' && echo loaded || echo not-loaded) enabled=$(cget enabled 2>/dev/null || echo -)" | tee -a $S
 }
 
+# ---------------------------------------------------------------- r7 tests (new, outside the brief)
+# dl50 <tag>: 50 parallel 20 MB downloads, streamed; prints the number that matched (mismatches to stderr)
+dl50() {
+  local want=$(want_sha f20m.bin) i pids="" ok=0
+  mkdir -p /tmp/d50; rm -f /tmp/d50/*
+  for i in $(seq 1 50); do ( exec 4>/tmp/d50/$i.size
+    curl -s --max-time 1800 -w '%{size_download}' -o /proc/self/fd/3 http://10.0.0.1:8080/f20m.bin 3>&1 1>&4 | sha256sum | cut -d' ' -f1 > /tmp/d50/$i
+    echo ${PIPESTATUS[0]} > /tmp/d50/$i.rc ) & pids="$pids $!"; done
+  wait $pids
+  for i in $(seq 1 50); do [ "$(cat /tmp/d50/$i)" = "$want" ] && ok=$((ok+1)) || echo "$1 mismatch #$i size=$(cat /tmp/d50/$i.size) curl_exit=$(cat /tmp/d50/$i.rc)" >&2; done
+  echo "$ok"
+}
+inhdr() { awk '/^Ip:/{if(!h){for(i=1;i<=NF;i++)if($i=="InHdrErrors")c=i;h=1}else print $c}' /proc/net/snmp; }
+ratio() { awk -v a=$1 -v b=$2 'BEGIN{printf "%.2f", b?a/b:0}'; }
+
+# (a) idfix: the sender gives every TCP packet the same IP ID (GRO needs +1); idfix 0 vs 1
+test_R7a() {
+  t_begin R7a
+  setp probe_only 0; setp min_ratio_x10 10; lease_start   # keep diverting while the ratio is measured
+  ip netns exec srv tc qdisc add dev veth-srv root handle 1: prio
+  ip netns exec srv tc filter add dev veth-srv parent 1: protocol ip prio 1 u32 match ip protocol 6 0xff \
+    action pedit munge offset 4 u16 set 0x1234 pipe action csum iph
+  tcpdump -n -v -i rmnet_data0 -c 3 'tcp and src host 10.0.0.1' > $R/r7a_ids.txt 2>&1 & local tp=$!
+  sleep 2; curl -s -o /dev/null http://10.0.0.1:8080/f20m.bin; wait $tp
+  echo "IP IDs seen on rmnet_data0: $(grep -o 'id [0-9]*' $R/r7a_ids.txt | sort | uniq -c | tr '\n' ' ')"
+  local x r r0 r1 ok=1 ev="" h0 h1 d
+  for x in 0 1; do
+    setp idfix $x; setp enabled 1
+    cnt $R/r7a_$x.a; h0=$(inhdr)
+    d=$(dl - http://10.0.0.1:8080/big500m.bin big500m.bin) || ok=0
+    cnt $R/r7a_$x.b; h1=$(inhdr)
+    r=$(ratio $(cdelta $R/r7a_$x.a $R/r7a_$x.b rx_diverted) $(cdelta $R/r7a_$x.a $R/r7a_$x.b gro_delivered))
+    [ $x = 0 ] && r0=$r || r1=$r
+    [ $((h1 - h0)) = 0 ] || ok=0
+    ev="$ev | idfix=$x ratio=$r rx_diverted+=$(cdelta $R/r7a_$x.a $R/r7a_$x.b rx_diverted) idfix_rewritten+=$(cdelta $R/r7a_$x.a $R/r7a_$x.b idfix_rewritten) id_fixed+=$(cdelta $R/r7a_$x.a $R/r7a_$x.b id_fixed) id_jump+=$(cdelta $R/r7a_$x.a $R/r7a_$x.b id_jump) InHdrErrors+=$((h1 - h0)) $(echo "$d" | grep -o 'ms=[0-9]* Mbit/s=[0-9]* [A-Z]*')"
+  done
+  setp min_ratio_x10 20
+  local n50; n50=$(dl50 R7a); echo "50 x 20 MB, idfix=1, other params default: $n50/50"
+  ip netns exec srv tc qdisc del dev veth-srv root; setp idfix 0
+  local hi=$(awk -v a=$r1 -v b=$r0 'BEGIN{print (a >= b*1.2 && a > b)?1:0}')
+  local v=FAIL; [ $ok = 1 ] && [ $hi = 1 ] && [ "$n50" = 50 ] && v=PASS
+  t_end $v "constant sender IP ID 0x1234 (tc pedit+csum): ratio idfix0=$r0 idfix1=$r1 (need >= +20%) sha50=$n50/50$ev"
+}
+
+# (b) hold_us=200 + flow sort, 8 interleaved flows, ping p99 during the load
+r7b_run() { # r7b_run <label>: 60 s of 8 parallel 20 MB loops + 60 pings; prints "ratio ok n p99 ..."
+  local i pids="" te=$(( $(date +%s) + 60 ))
+  rm -f /tmp/r7b_$1_*; cnt $R/r7b_$1.a
+  for i in 1 2 3 4 5 6 7 8; do ( while [ $(date +%s) -lt $te ]; do
+      curl -s --max-time 120 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 >> /tmp/r7b_$1_$i; done ) & pids="$pids $!"; done
+  busybox ping -c 60 10.0.0.1 > $R/r7b_ping_$1.txt 2>&1
+  wait $pids
+  cnt $R/r7b_$1.b
+  local want=$(want_sha f20m.bin) n=$(cat /tmp/r7b_$1_* | wc -l) ok=$(cat /tmp/r7b_$1_* | grep -c "^$want\$")
+  local p99=$(sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' $R/r7b_ping_$1.txt | sort -n | awk '{a[NR]=$1} END{i=int(NR*0.99+0.999); if(i<1)i=1; print a[i]+0}')
+  echo "$(ratio $(cdelta $R/r7b_$1.a $R/r7b_$1.b rx_diverted) $(cdelta $R/r7b_$1.a $R/r7b_$1.b gro_delivered)) $ok $n $p99 trips+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b trips) batch_n+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_n) batch_sum+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_sum) flows_max=$(cget flows_max)"
+}
+test_R7b() {
+  t_begin R7b
+  setp probe_only 0; setp min_ratio_x10 10; setp enabled 1; lease_start
+  setp hold_us 0; local off; off=$(r7b_run off); echo "hold off: $off"
+  setp hold_us 200; setp hold_pkts 32; local on; on=$(r7b_run on); echo "hold 200: $on"
+  setp hold_us 0; setp min_ratio_x10 20
+  set -- $off; local r0=$1 ok0=$2 n0=$3 p0=$4; set -- $on; local r1=$1 ok1=$2 n1=$3 p1=$4
+  local good=$(awk -v r0=$r0 -v r1=$r1 -v p0=$p0 -v p1=$p1 'BEGIN{print (r1 > r0 && p1 - p0 < 2.0)?1:0}')
+  local v=FAIL; [ $good = 1 ] && [ $ok0 = $n0 ] && [ $ok1 = $n1 ] && [ $n1 -gt 0 ] && v=PASS
+  t_end $v "8 flows 60 s: hold off ratio=$r0 sha=$ok0/$n0 ping_p99=${p0}ms | hold_us=200 ratio=$r1 sha=$ok1/$n1 ping_p99=${p1}ms (limit +2 ms) | off: $off | on: $on"
+}
+
+# (c) poll_overrun_n=3 under the test 4 load
+test_R7c() {
+  t_begin R7c
+  setp probe_only 0; setp poll_overrun_n 3; setp enabled 1; lease_start
+  local n50; n50=$(dl50 R7c)
+  local tr=$(( $(cget trips) - $(sed -n 's/^trips=//p' $R/cnt_R7c_before.txt) ))
+  local po=$(( $(cget poll_overruns) - $(sed -n 's/^poll_overruns=//p' $R/cnt_R7c_before.txt) ))
+  setp poll_overrun_n 1
+  local v=FAIL; [ "$n50" = 50 ] && v=PASS
+  DMESG_OK_IF_TRIP=1 t_end $v "sha50=$n50/50 trips+=$tr poll_overruns+=$po trips_nomerge=$(cget trips_nomerge)"
+}
+
 # ---------------------------------------------------------------- test 5
 test_5() {
   t_begin 5
@@ -445,6 +526,7 @@ case $GROUP in
   E)   setup_net; run_tests 0 C2 ;;
   X10a) setup_net; run_tests 10a ;;
   T4X) setup_net; run_tests 0 4 ;;
+  R7) setup_net; run_tests 0 R7a R7b R7c ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;

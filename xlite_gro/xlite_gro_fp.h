@@ -49,6 +49,10 @@
 	X(jiffies_to_msecs, 0xc0059990UL) \
 	X(dump_stack, 0xc07dd780UL) \
 	X(pskb_expand_head, 0xc063d808UL) \
+	X(local_clock, 0xc0042528UL) \
+	X(hrtimer_init, 0xc005cc40UL) \
+	X(hrtimer_start, 0xc005d514UL) \
+	X(hrtimer_cancel, 0xc005d1acUL) \
 
 #define XG_FP_STATIC(X) \
 	X("ipa3_handle_rx", 0xc05b9760UL) \

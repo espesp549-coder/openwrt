@@ -127,3 +127,11 @@ The module is compiled against the G0-verified headers, so every offset below is
 - Also closes a gap: in probe_only mode a packet queued behind a draining queue reached GRO
   without unclone.
 - No new kernel symbols (skb_unclone -> pskb_expand_head, already in the R13 table).
+
+## Revision 7
+- P1 diagnostics, always counted: reasons a packet can't merge (miss_new, slot_collision, seq_gap_fwd, seq_back, id_jump, id_fixed, no_df, ttl_tos_diff, doff_diff, psh_set), an ip_summed histogram, flows_max, NAPI batch stats, and ns spent in unclone/gro/restore timed with local_clock.
+- P2 idfix (default 0): atomic TCP only (DF=1, MF=0, offset 0, ihl=5). The IP ID is set to a per-flow +1 sequence and the IP checksum is fixed with csum_replace2. The TCP checksum is untouched. Per RFC 6864 §4.1 the ID of an atomic datagram carries no meaning.
+- P3 hold_us/hold_pkts (default off): an hrtimer delays napi_schedule for up to 500 us; xg_poll then groups the batch by flow, keeping arrival order within each flow, with fixed arrays and no allocation.
+- P4 poll_budget (8..64, default 64) and poll_overrun_n (default 1 = r6 behaviour); poll_overruns counts polls over max_poll_us.
+- Probe accounting is stricter than r6: a repeated IP ID (id_fixed) now counts as not mergeable.
+- New R13 symbols: local_clock, hrtimer_init, hrtimer_start, hrtimer_cancel.

@@ -4,7 +4,7 @@ on:
     inputs:
       groups:
         description: 'JSON list of test groups (A B C D E X10a X13 smoke)'
-        default: '["A","B","C","D","E","X10a","X13","T4C"]'
+        default: '["A","B","C","D","E","X10a","X13","T4C","R7"]'
 
 jobs:
   build:
@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(github.event.inputs.groups || '["A","B","C","D","E","X10a","X13","T4C"]') }}
+        group: ${{ fromJSON(github.event.inputs.groups || '["A","B","C","D","E","X10a","X13","T4C","R7"]') }}
     env:
       TIMES: out/times.txt
     steps:

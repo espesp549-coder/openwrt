@@ -22,7 +22,11 @@ t_begin() { TID=$1; TS=$(date +%s); echo; echo "######## TEST $TID begin $(date 
 t_end() {
   local v=$1; shift
   cnt $R/cnt_${TID}_after.txt; $G/slab_snapshot.sh > $R/slab_${TID}_after.txt
-  if ! $G/dmesg_check.sh check "t$TID" > $R/dmesg_check_$TID.txt; then v=FAIL; fi
+  if ! $G/dmesg_check.sh check "t$TID" > $R/dmesg_check_$TID.txt; then
+    if [ -n "$DMESG_OK_IF_TRIP" ] && [ "$(( $(cget trips) - $(sed -n 's/^trips=//p' $R/cnt_${TID}_before.txt) ))" -ge 1 ]; then
+      echo "dmesg lines present but the module tripped (R7c rule: 'or trips cleanly')"
+    else v=FAIL; fi
+  fi
   cat $R/dmesg_check_$TID.txt
   echo "-- counters before/after ($TID)"; paste -d' ' $R/cnt_${TID}_before.txt $R/cnt_${TID}_after.txt | sed 's/^/   /'
   res "$TID" "$v $* [$(head -1 $R/dmesg_check_$TID.txt)] secs=$(( $(date +%s) - TS ))"
