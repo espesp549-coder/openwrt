@@ -262,7 +262,7 @@ test_10a() {
     local l=no; lsmod | grep -q '^xlite_gro' && l=yes
     echo "$k: sha256=$(sha256sum $f | cut -c1-16) insmod exit=$rc [$out] dmesg=[$msg] xgro0=$x loaded=$l"
     local need; case $k in corrupt_ip_rcv) need='ip_rcv at';; corrupt_napi_gro_receive) need='napi_gro_receive at';; wrong_version) need='is not NTG9X50C';; esac
-    if [ $rc = 0 ] || ! echo "$out" | grep -q 'Exec format error' || ! echo "$msg" | grep -q "$need" || [ $x = PRESENT ] || [ $l = yes ]; then v=FAIL; fi
+    if [ $rc = 0 ] || ! echo "$out" | grep -qE 'Exec format error|Invalid module format' || ! echo "$msg" | grep -q "$need" || [ $x = PRESENT ] || [ $l = yes ]; then v=FAIL; fi
     ev="$ev | $k: rc=$rc [$out] dmesg=[$msg] xgro0=$x"
   done
   # extra (brief 6): enabled cannot be set at insmod
