@@ -235,6 +235,7 @@ test_R7b() {
   setp hold_us 0; local off; off=$(r7b_run off); echo "hold off: $off"
   setp hold_us 200; setp hold_pkts 32; local on; on=$(r7b_run on); echo "hold 200: $on"
   setp hold_us 0; setp min_ratio_x10 20
+  for f in off on; do echo "r7b list $f (sha size rc), first 3 of $(wc -l < $R/r7b_list_$f.txt):"; head -3 $R/r7b_list_$f.txt; done
   set -- $off; local r0=$1 ok0=$2 n0=$3 p0=$4; set -- $on; local r1=$1 ok1=$2 n1=$3 p1=$4
   local good=$(awk -v r0=$r0 -v r1=$r1 -v p0=$p0 -v p1=$p1 'BEGIN{print (r1 > r0 && p1 - p0 < 2.0)?1:0}')
   local v=FAIL; [ $good = 1 ] && [ $ok0 = $n0 ] && [ $ok1 = $n1 ] && [ $n1 -gt 0 ] && v=PASS

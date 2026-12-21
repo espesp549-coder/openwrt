@@ -31,6 +31,8 @@
  * passed packet is no longer copied (G5: after a trip every cloned packet was
  * still copied), and a probe_only packet queued behind a draining queue is now
  * uncloned too.
+ * Revision 7.2: sort used-mask as two u32 words (the u64 shifts pulled in the
+ *   libgcc helpers __aeabi_llsl/llsr, which G4 flagged as not in the R13 list).
  * Revision 7.1: flow-table hash fixed (jhash_3words, inline) so distinct flows get
  *   distinct slots; skb layout counters head_frag0/1, pay_linear/paged, truesize_sum.
  * Revision 7: P1 diagnostics (non-merge reasons, ip_summed mix, active flows,
@@ -528,15 +530,15 @@ static int xg_poll(struct napi_struct *napi, int budget)
 		xg_in[n++] = skb;
 	if (hold_us > 0 && n > 2) {
 		/* P3: group by flow, stable (arrival order kept inside a flow), O(n^2), n <= 64 */
-		u64 used = 0;
+		u32 used[2] = { 0, 0 };	/* r7.2: two 32-bit words: no 64-bit shift helpers, no memset */
 
 		for (i = 0, m = 0; i < n; i++) {
-			if (used & (1ULL << i))
+			if (used[i >> 5] & (1U << (i & 31)))
 				continue;
 			for (j = i; j < n; j++) {
-				if (!(used & (1ULL << j)) && XG_KEY(xg_in[j]) == XG_KEY(xg_in[i])) {
+				if (!(used[j >> 5] & (1U << (j & 31))) && XG_KEY(xg_in[j]) == XG_KEY(xg_in[i])) {
 					xg_out[m++] = xg_in[j];
-					used |= 1ULL << j;
+					used[j >> 5] |= 1U << (j & 31);
 				}
 			}
 		}
