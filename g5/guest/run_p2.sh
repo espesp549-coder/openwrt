@@ -214,24 +214,31 @@ r7b_run() { # r7b_run <label>: 60 s of 8 parallel 20 MB loops + 60 pings; prints
   local i pids="" te=$(( $(date +%s) + 60 ))
   rm -f /tmp/r7b_$1_*; cnt $R/r7b_$1.a
   for i in 1 2 3 4 5 6 7 8; do ( while [ $(date +%s) -lt $te ]; do
-      curl -s --max-time 120 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 >> /tmp/r7b_$1_$i; done ) & pids="$pids $!"; done
+      curl -s --max-time 120 -o /tmp/r7b_$1_$i.bin http://10.0.0.1:8080/f20m.bin; rc=$?
+      echo "$(sha256sum < /tmp/r7b_$1_$i.bin | cut -d' ' -f1) $(stat -c %s /tmp/r7b_$1_$i.bin 2>/dev/null || echo 0) rc=$rc" >> /tmp/r7b_$1_$i
+      rm -f /tmp/r7b_$1_$i.bin; done ) & pids="$pids $!"; done
   busybox ping -c 60 10.0.0.1 > $R/r7b_ping_$1.txt 2>&1
   wait $pids
   cnt $R/r7b_$1.b
-  local want=$(want_sha f20m.bin) n=$(cat /tmp/r7b_$1_* | wc -l) ok=$(cat /tmp/r7b_$1_* | grep -c "^$want\$")
+  cat /tmp/r7b_$1_? > $R/r7b_list_$1.txt
+  local want=$(want_sha f20m.bin) n=$(wc -l < $R/r7b_list_$1.txt) ok=$(grep -c "^$want 20971520 rc=0\$" $R/r7b_list_$1.txt)
+  grep -v "^$want 20971520 rc=0\$" $R/r7b_list_$1.txt | head -3 | sed "s/^/  r7b $1 bad: /" >&2
   local p99=$(sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' $R/r7b_ping_$1.txt | sort -n | awk '{a[NR]=$1} END{i=int(NR*0.99+0.999); if(i<1)i=1; print a[i]+0}')
   echo "$(ratio $(cdelta $R/r7b_$1.a $R/r7b_$1.b rx_diverted) $(cdelta $R/r7b_$1.a $R/r7b_$1.b gro_delivered)) $ok $n $p99 trips+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b trips) batch_n+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_n) batch_sum+=$(cdelta $R/r7b_$1.a $R/r7b_$1.b batch_sum) flows_max=$(cget flows_max)"
 }
+r7b_idle() { busybox ping -c 30 -i 0.2 10.0.0.1 2>&1 | sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' | sort -n | awk '{a[NR]=$1} END{i=int(NR*0.99+0.999); if(i<1)i=1; print a[i]+0}'; }
 test_R7b() {
   t_begin R7b
   setp probe_only 0; setp min_ratio_x10 10; setp enabled 1; lease_start
+  local i0 i1; i0=$(r7b_idle); setp hold_us 200; setp hold_pkts 32; i1=$(r7b_idle); setp hold_us 0
+  echo "idle ping p99 (no load): hold off=${i0}ms hold 200=${i1}ms"
   setp hold_us 0; local off; off=$(r7b_run off); echo "hold off: $off"
   setp hold_us 200; setp hold_pkts 32; local on; on=$(r7b_run on); echo "hold 200: $on"
   setp hold_us 0; setp min_ratio_x10 20
   set -- $off; local r0=$1 ok0=$2 n0=$3 p0=$4; set -- $on; local r1=$1 ok1=$2 n1=$3 p1=$4
   local good=$(awk -v r0=$r0 -v r1=$r1 -v p0=$p0 -v p1=$p1 'BEGIN{print (r1 > r0 && p1 - p0 < 2.0)?1:0}')
   local v=FAIL; [ $good = 1 ] && [ $ok0 = $n0 ] && [ $ok1 = $n1 ] && [ $n1 -gt 0 ] && v=PASS
-  t_end $v "8 flows 60 s: hold off ratio=$r0 sha=$ok0/$n0 ping_p99=${p0}ms | hold_us=200 ratio=$r1 sha=$ok1/$n1 ping_p99=${p1}ms (limit +2 ms) | off: $off | on: $on"
+  t_end $v "8 flows 60 s: hold off ratio=$r0 sha=$ok0/$n0 ping_p99=${p0}ms | hold_us=200 ratio=$r1 sha=$ok1/$n1 ping_p99=${p1}ms (limit +2 ms) | idle p99 off=${i0}ms on=${i1}ms | off: $off | on: $on"
 }
 
 # (c) poll_overrun_n=3 under the test 4 load
@@ -526,7 +533,7 @@ case $GROUP in
   E)   setup_net; run_tests 0 C2 ;;
   X10a) setup_net; run_tests 10a ;;
   T4X) setup_net; run_tests 0 4 ;;
-  R7) setup_net; run_tests 0 R7a R7b R7c ;;
+  R7) setup_net; run_tests 0 R7b R7a R7c ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;

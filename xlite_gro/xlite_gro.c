@@ -31,6 +31,8 @@
  * passed packet is no longer copied (G5: after a trip every cloned packet was
  * still copied), and a probe_only packet queued behind a draining queue is now
  * uncloned too.
+ * Revision 7.1: flow-table hash fixed (jhash_3words, inline) so distinct flows get
+ *   distinct slots; skb layout counters head_frag0/1, pay_linear/paged, truesize_sum.
  * Revision 7: P1 diagnostics (non-merge reasons, ip_summed mix, active flows,
  * rmnet batch, CPU ns via local_clock); P2 idfix (per-flow IP ID for atomic
  * TCP, RFC 6864 4.1); P3 hold-and-sort in our queue (hrtimer, hold_us/
@@ -50,6 +52,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/timer.h>
 #include <linux/hrtimer.h>
+#include <linux/jhash.h>
 #include <linux/sched.h>
 #include <net/checksum.h>
 #include <linux/jiffies.h>
@@ -296,8 +299,10 @@ static struct xg_flow *xg_classify(struct sk_buff *skb)
 	ports = get_unaligned((const __be32 *)&th->source);
 	seq = ntohl(get_unaligned(&th->seq));
 	id = ntohs(iph->id);
-	h = (__force u32)saddr ^ (__force u32)daddr ^ (__force u32)ports;
-	h ^= h >> 16;
+	/* r7.1: the r7 xor-fold kept only constant bits in the slot index, so
+	 * flows differing only in port landed in one slot (flows_max=1). jhash is
+	 * header-inline: no new kernel symbol. */
+	h = jhash_3words((__force u32)saddr, (__force u32)daddr, (__force u32)ports, 0x58474f52);
 	f = &xg_flows[h & (XG_PROBE_SLOTS - 1)];
 	if (f->sec != xg_sec) {
 		f->sec = xg_sec;
