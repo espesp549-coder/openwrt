@@ -91,3 +91,11 @@
 - run state: `gh api repos/espesp549-coder/openwrt/actions/runs/<id>/jobs --jq '.jobs[]|[.id,.name,.status,.conclusion]|@tsv'` ; log: `gh api repos/espesp549-coder/openwrt/actions/jobs/<job>/logs`
 - results: `cd $S/k && git pull --rebase origin xlite-gro-kernels`
 - xray: `cd $S/xn && ./build.sh test`
+
+## 2026-12-22: owner's new order (xlite-next.md + web research)
+- Owner wants: web research on similar kernels, then a table and a PLAN ONLY (Iraqi Arabic), then wait for the yes. Do not build or start anything before it. r9kc's check stays the judge.
+- Research result: kernels/docs/SIMILAR-KERNELS.md. Text for Netgear: kernels/docs/GPL-REQUEST.txt.
+- Inputs of the owner: $S/next/xlite-next/ (NEXT.md, panel/rxmkern.go, xup/, xray-sim/).
+- Hosts added to the Default environment with the owner's card: www.downloads.netgear.com, archive.org, android.googlesource.com, git.codelinaro.org (archive.org's download nodes ia*.us.archive.org are still blocked).
+- add_repo jla3378/MR1100-Kernel was refused: do not go around it.
+- Plan idea: run the whole check from the panel BEFORE insmod, read-only: /proc/kallsyms + /proc/config.gz + kernel text through /dev/mem (DEVMEM=y, STRICT_DEVMEM off in the owner's config). Gives names of all differences and a short code. Not tried on a router.
