@@ -24,6 +24,9 @@ r10_topo() {
   ip netns exec lan ip addr add 10.1.0.2/24 dev veth-lan; ip netns exec lan ip link set veth-lan up
   ip netns exec lan ip route add default via 10.1.0.1
   ethtool -K veth-rtr tso off gso off >/dev/null 2>&1
+  # the client sends fully summed frames, as a real LAN NIC delivers them (veth would hand over CHECKSUM_PARTIAL,
+  # which the ACK filter rightly never holds)
+  ip netns exec lan ethtool -K veth-lan tx off >/dev/null 2>&1
   sysctl -qw net.ipv4.ip_forward=1
   iptables -t nat -A POSTROUTING -o rmnet_data0 -j MASQUERADE
   set +x
