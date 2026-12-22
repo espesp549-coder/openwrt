@@ -1,0 +1,60 @@
+# NOTES: xlite-lab, tasks 1 and 3 only (read this first after a context compaction)
+
+## Orders from the owner (still valid)
+- Only task 1 and task 3. xlite-lab-message.md wins over xlite-lab-prompt-v3.md. Answer in **Iraqi Arabic only**, short.
+- Task 2 belongs to another session on `xlite-gro-r10`: never push there, never cancel or rerun its workflows, never change its files. Reading is fine (module there is r10.2).
+- My branches: `xlite-gro-kernels` (task 1), `xray-next-fix` (task 3, not created yet). On the default branch only `kernel-all.yml` may be added (done, bf4d8c9).
+- At most 3 parallel GitHub jobs. No XLite/Zaboor workflows, releases, tags, settings. No router, no loading on a device.
+- Encrypted firmware: stop for that file and tell the owner. Do not break it.
+- 1d: r9 first, the check separate from xlite_gro.c, to be moved to r10.2 when that is finished.
+- Say "works" only for what was seen in a run. List every change to the owner's files. No secrets.
+- Update this file after each step.
+
+## Where things are
+- Scratch (lost with the container): S=/tmp/claude-0/s/406397152547/scratchpad ; package in $S/lab/xlite-lab ; uploads in /root/.claude/uploads/
+- Worktree of this branch: $S/k . Xray work: $S/xn (package copy), $S/src (source tree), $S/new.amd (patched) and $S/warm.amd (without rcvbuf), amd64
+- gcc 4.9.2 + binutils 2.25 built locally: /work/tc/bin/arm-linux-gnueabi- (script $S/tc-host.sh)
+- Vanilla 3.18.31 test kernel: $S/q/linux-3.18.31, build script $S/bk.sh, results $S/z0 (zImage), $S/i0 (Image). Module for it: $S/vm.sh -> $S/m0
+- This container cannot reach archive.org, netgear.com or the GitHub artifact/cache storage. Runners fetch those and commit results to this branch. Do not carry the full GPL sources into the container; only comparison results.
+
+## Decisions
+- Method A: one module that checks the kernel itself (kernels/kcheck). Reason: no kernel binary of another firmware can be had, so address tables per kernel (B, C) cannot be made.
+  - xlite_gro_kcheck.h: (1) called symbols = kallsyms addresses, (2) 64-bit hash per function, address words and branch targets by symbol+offset, strings by text, pv stubs must hold exactly the __pv_offset byte, (3) every CONFIG_ option mentioned by the module's headers, from kernel_config_data.
+  - apply_kcheck.py swaps it in for xg_fingerprint(); it applied to r9 and to the r10.2 source read earlier (only applied, NOT compiled for r10.2).
+  - kscan.py masks movw values; there is no movt in the checked functions, so those are plain constants. My check hashes them.
+- Limit to tell the owner: a different `struct module` would do harm before the module's own check runs. Idea: the panel first compares the size of .gnu.linkonce.this_module and the init relocation with a vendor .ko on the router. Not written, not tested.
+- On this branch only, the push triggers of battery-guard-v4.yml and g5-phase1.yml are removed.
+
+## Proven (seen in a run)
+- SHA256SUMS of the package: all OK. kscan.py self test: ok.
+- All 5 Netgear files (12.06.11 EUS and NAS, 12.05.05 NAS, 12.06.03 EUS, 12.06.02 Telstra) are encrypted: no readable marker, no kernel, the same ciphertext blocks at the head of different files. kernels/data/firmware.txt. Stopped there.
+- Plain http to downloads.netgear.com gives 403, https works. No extra firmware found: support pages list only 12.05.05 and 12.06.11 NAS, guessed names 403/404 while the known ones gave 200. kernels/data/more-firmware.txt
+- Netgear's GPL page gives the SAME archive, V12.05.05.00, for every listed PRI of EUS 04.03 to 11.04 and all NAS. A statement by Netgear, not a proof about the shipped kernels.
+- Check run offline on the owner's Image: 125 functions pass; 395040 one-bit changes, 0 unnoticed in instructions and constants, 50 in address words (same-named flag or path text). The option list was a 3-name placeholder then.
+- Task 3: rcvbuf.patch merged into 2-warm.patch; `./build.sh test` passed. New ARM xray sha256 4768d6547d50156923912a51a6772114c65e9f1415b234d6010063ff7b64dd5e, has `xray.lowping.ms`. Without the patch the build gave the documented 004d11e8...
+- build.sh needed one line: `go mod download golang.org/x/crypto` before mkoverlay.sh (failed on a clean machine).
+
+## Failed / traps
+- kernel-all.yml (run 51172888477): green but "found 0", because of the encryption.
+- run 51173977492 job `net`: failed (my argument bug and http 403), replaced by kernels-netgear.yml, run 51174712804, success.
+- First vanilla kernel had no IKCONFIG (config came from /dev/stdin); fixed in .config, rebuild was running when this was written.
+
+## Not proven yet
+- No module with the check has been built or loaded anywhere yet. No QEMU run. No struct field proof. No source comparison result.
+
+## Open steps
+1. Results of run 51173977492 jobs a and b (GPL trees against 12.06.03): kernels/data/*.txt, *.diff.xz. Then the firmware table.
+2. Run 51176421808 (kernels-device.yml): r9 device module + checks, then fields.py in 2 parts -> kernels/out/.
+3. Local: finish the vanilla rebuild, then `S=$S bash $S/vm.sh $S/q/linux-3.18.31 $S/k/kernels/src/xlite_gro_r9.c $S/i0 $S/m0`
+4. QEMU (busybox initramfs, veth named rmnet_data0): must load on the right kernel and on one with moved addresses, with a sha256-checked download; must refuse with one log line: one constant changed (MAX_GRO_SKBS), a moved net_device field, a renamed dev_gro_receive, an option that matters, another 3.18.y source.
+5. If warn_slowpath line numbers differ between trees: decide then, do not loosen the check without proof.
+6. Panel list: file, sha256, uname -r / -v, yes/no for unknown kernels, parameters unchanged.
+7. Move to r10.2 when the other session is finished.
+8. Task 3: measure at 130 Mbit/s with rmem_max=163840, with and without the patch, and varying rate (median of 3); update sha256 in HANDOFF.md and UI-GUIDE.md; push `xray-next-fix`.
+9. Draft PRs for my two branches (base main), watch them. Send the owner each task when finished.
+
+## Commands
+- offline check: `python3 -I kernels/kcheck/gen_kc.py kernels/ref/ref-12.06.03-ooredoo.bin.gz kernels/kcheck/funcs.txt OPTIONS CALLED OUT.h 0x81 WORK` then `WORK/kc check|flip WORK/k.bin WORK/k.syms WORK/k.config 0x81`
+- run state: `gh api repos/espesp549-coder/openwrt/actions/runs/<id>/jobs --jq '.jobs[]|[.id,.name,.status,.conclusion]|@tsv'` ; log: `gh api repos/espesp549-coder/openwrt/actions/jobs/<job>/logs`
+- results: `cd $S/k && git pull --rebase origin xlite-gro-kernels`
+- xray: `cd $S/xn && ./build.sh test`
