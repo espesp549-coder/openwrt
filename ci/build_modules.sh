@@ -19,6 +19,7 @@ echo "== device build: $(( $(date +%s) - t ))s"
 echo "== 2 test-kernel build"; t=$(date +%s)
 [ -d /w/linux ] && [ -s /w/out/kernel/System.map ] || tar -xzf /w/cache/testkernel.tgz -C /w
 bash /w/g5/scripts/build_xlite.sh
+echo "== r8 baseline, QEMU only"; XG_SRC=/w/g5/baseline_r8 XG_OUT=/w/out/xlite/r8 bash /w/g5/scripts/build_xlite.sh
 if [ ! -f /w/out/hello/hello.ko ]; then bash /w/g5/scripts/build_hello.sh; fi
 if [ -f /w/g5/fake_rmnet/fake_rmnet.c ]; then
   echo "== 3 fake_rmnet"; rm -rf /w/out/fake; mkdir -p /w/out/fake; cp /w/g5/fake_rmnet/* /w/out/fake/

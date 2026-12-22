@@ -39,13 +39,12 @@ r10_setup() {
   $G/servers.sh 2>&1 | tee $R/servers.txt
   ip netns exec srv python3 $G/chunksrv.py 10.0.0.1 > /tmp/chunk.log 2>&1 &
   python3 -u $G/spliceproxy.py 10.1.0.1 9000 10.0.0.1 8090 > /tmp/proxy.log 2>&1 &
-  python3 -u $G/spliceproxy.py 10.1.0.1 9001 10.0.0.1 8090 more > /tmp/proxy_more.log 2>&1 &
   sleep 3
   echo "fake_rmnet: $(dmesg | grep 'fake_rmnet:' | tail -1)"
 }
 
 # lease: the panel writes renew twice a second
-lease_fast() { [ -n "$LEASE_PID" ] && return; ( while :; do echo 1 > $P/renew 2>/dev/null; sleep 0.5; done ) & LEASE_PID=$!; }
+lease_fast() { [ -n "$LEASE_PID" ] && return; rm -f /tmp/lf; mkfifo /tmp/lf; ( exec 9<>/tmp/lf; while :; do echo 1 > $P/renew 2>/dev/null; read -t 0.5 -u 9; done ) & LEASE_PID=$!; }
 
 r10_insmod() {   # loaded once per boot, after fake_rmnet (mg looks rmnet_rx_handler up by name)
   lsmod | grep -q '^xlite_gro ' && return 0
@@ -109,32 +108,29 @@ r10_dl() {
   [ $rc = 0 ] || r10_diag
   return $rc
 }
-# N parallel 20 MB downloads, streamed: r10_par <N> <ns|-> <port> [rate]  -> prints matched count
-r10_par() {
-  local n=$1 ns=$2 port=$3 rate=${4:-} want i pids="" ok=0 pre=""
-  want=$(want_sha f20m.bin); [ "$ns" = - ] || pre="ip netns exec $ns"
-  mkdir -p /tmp/rp; rm -f /tmp/rp/*
-  for i in $(seq 1 $n); do ( r10_get $ns http://10.0.0.1:$port/f20m.bin f20m.bin ${rate:+--limit-rate $rate} > /tmp/rp/$i ) & pids="$pids $!"; done
-  wait $pids
-  for i in $(seq 1 $n); do grep -q ' MATCH ' /tmp/rp/$i && ok=$((ok+1)); done
-  for i in $(seq 1 $n); do grep -q ' MATCH ' /tmp/rp/$i || echo "   parallel #$i: $(cat /tmp/rp/$i)" >&2; done
-  echo $ok
-}
+# N parallel 20 MB downloads: r10_par <N> <port> [bytes_per_s]  -> prints matched count (bad flows on stderr)
+r10_par() { python3 $G/par.py $1 $2 $(want_sha f20m.bin) $(stat -c %s /srv/g5/f20m.bin) $3; }
 
 # ---- per-mode suite (groups R10A..R10E): 1 GB, 50 parallel, 16 slow flows, splice proxy, LAN forward
-test_r10mode() {   # $1 = mode
-  local m=$1 p ok=1 ev x n
+# r10_on <mode> <tag>: did the module work during the part measured in r10_<tag>.a/.b? (Z, Y: it must not)
+r10_on() {
+  local a=$R/r10_$2.a b=$R/r10_$2.b c=rx_diverted
+  case $1 in Z|Y) return 0 ;; B|C|D|E) c=mg_out ;; esac
+  [ "$(cdelta $a $b lease_expired)" = 0 ] && [ "$(cdelta $a $b trips)" = 0 ] && [ "$(cdelta $a $b $c)" -gt 0 ] && return 0
+  echo "NOT TESTED: module off during this part ($c+=$(cdelta $a $b $c) lease_expired+=$(cdelta $a $b lease_expired) trips+=$(cdelta $a $b trips))"; return 1
+}
+test_r10mode() {   # $1 = mode; the mode is set again before every part, as the panel does
+  local m=$1 p ok=1 ev x n i t0 t1
   t_begin M$m
-  r10_insmod; r10_mode $m 2000; p=$(srv_port $m)
-  x=$(r10_dl ${m}_1g - http://10.0.0.1:$p/big1g.bin big1g.bin) || ok=0; ev="$x"
-  cnt $R/r10_${m}_p50.a; n=$(r10_par 50 - $p); cnt $R/r10_${m}_p50.b; [ "$n" = 50 ] || ok=0
-  ev="$ev | 50x20MB: $n/50 $(r10_stats $R/r10_${m}_p50.a $R/r10_${m}_p50.b 1000 0 | cut -d' ' -f1)"
-  n=$(r10_par 16 - $p 400k); [ "$n" = 16 ] || ok=0; ev="$ev | 16 slow (400 KB/s): $n/16"
-  x=$(r10_dl ${m}_splice lan http://10.1.0.1:9000/big500m.bin big500m.bin) || ok=0; ev="$ev | splice proxy (LAN): $x"
-  x=$(r10_dl ${m}_fwd lan http://10.0.0.1:$p/big500m.bin big500m.bin) || ok=0; ev="$ev | LAN forward: $x"
-  case $m in Z) # information only: does SPLICE_F_MORE in the test proxy explain the slow splice runs?
-    x=$(r10_get lan http://10.1.0.1:9000/f20m.bin f20m.bin --max-time 600); echo "CTRL splice 20 MB, module off, no MORE: $x"
-    x=$(r10_get lan http://10.1.0.1:9001/f20m.bin f20m.bin --max-time 600); echo "CTRL splice 20 MB, module off, MORE: $x" ;; esac
+  r10_insmod; p=$(srv_port $m)
+  r10_mode $m 2000; x=$(r10_dl ${m}_1g - http://10.0.0.1:$p/big1g.bin big1g.bin) || ok=0; ev="$x $(r10_on $m ${m}_1g)" || ok=0
+  for i in 1 2 3; do
+    r10_mode $m 2000; cnt $R/r10_${m}_p$i.a; t0=$(cpu_ticks); n=$(r10_par 50 $p); t1=$(cpu_ticks); cnt $R/r10_${m}_p$i.b; [ "$n" = 50 ] || ok=0
+    ev="$ev | 50x20MB #$i: $n/50 $(r10_stats $R/r10_${m}_p$i.a $R/r10_${m}_p$i.b 1000 $((t1 - t0)) | cut -d' ' -f1,2) $(r10_on $m ${m}_p$i)" || ok=0; done
+  r10_mode $m 2000; cnt $R/r10_${m}_slow.a; n=$(r10_par 16 $p 400000); cnt $R/r10_${m}_slow.b; [ "$n" = 16 ] || ok=0
+  ev="$ev | 16 slow (400 KB/s): $n/16 $(r10_stats $R/r10_${m}_slow.a $R/r10_${m}_slow.b 320 0 | cut -d' ' -f1) $(r10_on $m ${m}_slow)" || ok=0
+  r10_mode $m 2000; x=$(r10_dl ${m}_splice lan http://10.1.0.1:9000/big500m.bin big500m.bin) || ok=0; ev="$ev | splice proxy (LAN): $x $(r10_on $m ${m}_splice)" || ok=0
+  r10_mode $m 2000; x=$(r10_dl ${m}_fwd lan http://10.0.0.1:$p/big500m.bin big500m.bin) || ok=0; ev="$ev | LAN forward: $x $(r10_on $m ${m}_fwd)" || ok=0
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "mode $m: $ev"
 }
@@ -255,16 +251,16 @@ test_r10unplug() { # rmnet_ipa0 and rmnet_data0 removed and added during a downl
 }
 test_r10failalloc() { # failed atomic allocations (fault injection)
   local ok=1 x D=/sys/kernel/debug
-  t_begin FFAIL
+  t_begin FALLOC
   r10_insmod; r10_mode D 2000
   mountpoint -q $D || mount -t debugfs none $D
   for f in failslab fail_page_alloc; do
     echo Y > $D/$f/ignore-gfp-wait 2>/dev/null; echo 5 > $D/$f/probability; echo 1 > $D/$f/interval; echo 3000 > $D/$f/times
     echo 0 > $D/$f/verbose; echo N > $D/$f/task-filter 2>/dev/null; done
   echo N > $D/fail_page_alloc/ignore-gfp-highmem 2>/dev/null
-  x=$(r10_dl FFAIL - http://10.0.0.1:8090/big500m.bin big500m.bin); local rc=$?
+  x=$(r10_dl FALLOC - http://10.0.0.1:8090/big500m.bin big500m.bin); local rc=$?
   for f in failslab fail_page_alloc; do echo 0 > $D/$f/probability; done
-  local y; y=$(r10_dl FFAIL_after - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
+  local y; y=$(r10_dl FALLOC_after - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
   echo "$x" | grep -q MATCH || echo "note: the transfer under failed allocations did not complete"
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "5% of atomic slab and page allocations fail (3000 each): [rc=$rc] $x | afterwards $y"
@@ -352,5 +348,5 @@ test_MA() { test_r10mode A; }; test_MB() { test_r10mode B; }; test_MC() { test_r
 test_MD() { test_r10mode D; }; test_ME() { test_r10mode E; }
 test_XLAN() { test_r10lanfaults; }; test_XBR() { test_r10bridge; }; test_XNOSG() { test_r10nosg; }
 test_XHOLD() { test_r10hold; }; test_XTOG() { test_r10toggle; }
-test_FCK() { test_r10ck; }; test_FCOR() { test_r10corrupt; }; test_FUNP() { test_r10unplug; }; test_FFAIL() { test_r10failalloc; }
+test_FCK() { test_r10ck; }; test_FCOR() { test_r10corrupt; }; test_FUNP() { test_r10unplug; }; test_FALLOC() { test_r10failalloc; }
 test_MEM() { test_r10mem; }

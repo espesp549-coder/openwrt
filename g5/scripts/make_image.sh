@@ -12,6 +12,8 @@ if [ -f out/xlite/good/xlite_gro.ko ]; then
   for v in corrupt_ip_rcv corrupt_napi_gro_receive wrong_version; do
     sudo mkdir -p "$R/opt/g5/mod/$v"; sudo cp "out/xlite/$v/xlite_gro.ko" "$R/opt/g5/mod/$v/"; done
 fi
+# r8, for groups named r8...
+[ -f out/xlite/r8/good/xlite_gro.ko ] && sudo mkdir -p "$R/opt/g5/mod/r8" && sudo cp out/xlite/r8/good/xlite_gro.ko "$R/opt/g5/mod/r8/"
 # test-only stand-in for the modem driver, if built
 [ -f out/fake/fake_rmnet.ko ] && sudo cp out/fake/fake_rmnet.ko "$R/opt/g5/mod/"
 # test data, made on the runner (TCG would take ages): 1 GB, 500 MB, 20 MB random

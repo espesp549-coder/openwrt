@@ -6,6 +6,8 @@
 GROUP=$(sed -n 's/.*g5group=\([^ ]*\).*/\1/p' /proc/cmdline)
 echo "=== G5 BEGIN ==="
 echo "G5 PHASE2 GROUP=$GROUP"
+# name = [r8]<group>[xN]: r8 = the r8 module instead of the current one; xN = repetition N
+GRP=${GROUP%x[0-9]}; case $GRP in r8*) KO=$G/mod/r8/xlite_gro.ko; GRP=${GRP#r8} ;; esac
 uname -a | tee $R/uname_a.txt; echo "G5UTS: $(uname -v)"
 $G/dmesg_check.sh start boot
 T0=$(date +%s)
@@ -581,7 +583,7 @@ test_11() {
 }
 
 run_tests() { local t; for t in "$@"; do done_already $t || test_$t; done; }
-case $GROUP in
+case $GRP in
   A)   setup_net; run_tests 0 1 2 3 4 5 10 ;;
   B)   setup_net; run_tests 0 6 8 9 F2 ;;
   C)   setup_net; run_tests 0 7 ;;
@@ -600,9 +602,9 @@ case $GROUP in
   R10C) r10_setup; run_tests MC MD ;;
   R10E) r10_setup; run_tests ME XLAN XBR ;;
   R10X) r10_setup; run_tests XNOSG XHOLD XTOG ;;
-  R10F) r10_setup; run_tests FCK FCOR FUNP FFAIL XTRIP XGEN ;;
+  R10F) r10_setup; run_tests FCK FCOR FUNP FALLOC XTRIP XGEN ;;
   R10M) r10_setup; run_tests MEM ;;
-  R10?*) r10_setup; run_tests ${GROUP#R10} ;;   # one test per boot, e.g. R10MA, R10FCOR
+  R10?*) r10_setup; run_tests ${GRP#R10} ;;   # one test per boot, e.g. R10MA, R10FCOR
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
   *) echo "unknown group [$GROUP]" ;;
 esac

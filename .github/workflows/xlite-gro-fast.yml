@@ -17,7 +17,7 @@ env:
   GPL_URL: https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_12.06.03.00-opensourcefiles.tgz
   SRC_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work-shared/mdm9650/kernel-source
   OUT_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work/mdm9650-oe-linux-gnueabi/linux-quic/git-invalidgit-r3/build
-  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8","R10MZ","R10MY","R10MA","R10MB","R10MC","R10MD","R10ME","R10XLAN","R10XBR","R10XNOSG","R10XHOLD","R10XTOG","R10FCK","R10FCOR","R10FUNP","R10FFAIL","R10XTRIP","R10XGEN","R10MEM"]'
+  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8","R10MZ","R10MY","R10MA","R10MB","R10MC","R10MD","R10ME","R10XLAN","R10XBR","R10XNOSG","R10XHOLD","R10XTOG","R10FCK","R10FCOR","R10FUNP","R10FALLOC","R10XTRIP","R10XGEN","R10MEM"]'
 
 jobs:
   harness:

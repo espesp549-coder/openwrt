@@ -7,7 +7,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 [ -n "${NO_APT:-}" ] || { for i in 1 2 3 4 5; do apt-get update -qq && apt-get install -y -qq make gcc perl binutils python3 >/dev/null && break; echo "apt retry $i"; sleep 15; done; }
 CROSS=/work/tc/bin/arm-linux-gnueabi-
-SRC=/w/xlite_gro; MAP=/w/out/kernel/System.map; OUT=/w/out/xlite
+SRC=${XG_SRC:-/w/xlite_gro}; MAP=/w/out/kernel/System.map; OUT=${XG_OUT:-/w/out/xlite}
 VER=$(sed -n 's/.*UTS_VERSION "\(.*\)"/\1/p' /w/out/kernel/uts_version.txt)
 [ -n "$VER" ] || { echo "FAIL: no UTS_VERSION in out/kernel/uts_version.txt"; exit 1; }
 echo "test kernel: release 3.18.31, uname -v [$VER]"
