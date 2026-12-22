@@ -135,8 +135,8 @@ test_r10bridge() {  # bridge0 down during a download; upload and download togeth
   local ok=1 ev x want up
   t_begin XBR
   r10_insmod; r10_mode E 2000
-  ( sleep 15; ip link set bridge0 down; sleep 3; ip link set bridge0 up; echo "bridge0 cycled" ) &
-  x=$(r10_dl XBR_down lan http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait
+  ( sleep 15; ip link set bridge0 down; sleep 3; ip link set bridge0 up; echo "bridge0 cycled" ) & local bp=$!
+  x=$(r10_dl XBR_down lan http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $bp
   ev="bridge0 down 3 s during the download: $x"
   want=$(want_sha big500m.bin)
   ( ip netns exec lan curl -s --max-time 2400 -T /srv/g5/big500m.bin http://10.0.0.1:8090/up > /tmp/up.sha ) & local upid=$!
@@ -216,9 +216,9 @@ test_r10unplug() { # rmnet_ipa0 and rmnet_data0 removed and added during a downl
   local ok=1 x y i
   t_begin FUNP
   r10_insmod; r10_mode D 2000
-  ( for i in 1 2 3; do sleep 8; echo 0 > $F/present; sleep 2; echo 1 > $F/present; r10_readdr; done; echo replug-done ) > /tmp/unp.log 2>&1 &
+  ( for i in 1 2 3; do sleep 8; echo 0 > $F/present; sleep 2; echo 1 > $F/present; r10_readdr; done; echo replug-done ) > /tmp/unp.log 2>&1 & local up=$!
   x=$(r10_dl FUNP_during - http://10.0.0.1:8090/big500m.bin big500m.bin); local rc=$?
-  wait; grep -q replug-done /tmp/unp.log || ok=0
+  wait $up; grep -q replug-done /tmp/unp.log || ok=0
   # during: either the right bytes or a failed transfer, never wrong bytes of full length
   echo "$x" | grep -q MISMATCH && [ "$(echo "$x" | grep -o 'got=[0-9a-f]*')" != "got=$(printf '' | sha256sum | cut -d' ' -f1)" ] && echo "note: transfer broken by the unplug"
   r10_mode D 2000
@@ -254,8 +254,8 @@ test_r10mem() {
   t_end_s=$(( $(date +%s) + 600 ))
   while [ $(date +%s) -lt $t_end_s ]; do
     n=$((n+1))
-    ( ip netns exec lan curl -s --max-time 900 http://10.0.0.1:8090/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/m_lan ) &
-    curl -s --max-time 900 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/m_loc; wait
+    ( ip netns exec lan curl -s --max-time 900 http://10.0.0.1:8090/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/m_lan ) & local mp=$!
+    curl -s --max-time 900 http://10.0.0.1:8080/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/m_loc; wait $mp
     [ "$(cat /tmp/m_lan)" = "$(want_sha f20m.bin)" ] && [ "$(cat /tmp/m_loc)" = "$(want_sha f20m.bin)" ] || bad=$((bad+1))
   done
   echo 0 > $P/enabled; sleep 10
@@ -286,12 +286,13 @@ test_XTRIP() {     # wake-up and order when a trip or a lease expiry hits while 
   local ok=1 x y t0 l0
   t_begin XTRIP
   r10_insmod; r10_mode D 4500; t0=$(cget trips)
-  ( sleep 6; echo 1 > $P/max_poll_us; echo 1 > $P/poll_overrun_n; echo "max_poll_us=1 at $(date +%T)" ) > /tmp/xtrip.log 2>&1 &
-  x=$(r10_dl XTRIP_poll - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait
+  ( sleep 6; echo 1 > $P/max_poll_us; echo 1 > $P/poll_overrun_n; echo "max_poll_us=1 at $(date +%T)" ) > /tmp/xtrip.log 2>&1 & local p1=$!
+  x=$(r10_dl XTRIP_poll - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $p1
   [ $(( $(cget trips) - t0 )) -ge 1 ] || { ok=0; x="$x (no trip)"; }
   r10_mode D 4500; l0=$(cget lease_expired); echo 2000 > $P/lease_ms
-  ( sleep 6; kill $LEASE_PID; echo "lease keeper stopped at $(date +%T)" ) >> /tmp/xtrip.log 2>&1 &
-  y=$(r10_dl XTRIP_lease - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait; LEASE_PID=
+  local lk=$LEASE_PID
+  ( sleep 6; kill $lk; echo "lease keeper stopped at $(date +%T)" ) >> /tmp/xtrip.log 2>&1 & local p2=$!
+  y=$(r10_dl XTRIP_lease - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $p2; wait $lk 2>/dev/null; LEASE_PID=
   [ $(( $(cget lease_expired) - l0 )) -ge 1 ] || { ok=0; y="$y (no lease expiry)"; }
   echo 15000 > $P/lease_ms
   local v=FAIL; [ $ok = 1 ] && v=PASS
