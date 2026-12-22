@@ -28,6 +28,33 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
           df -h / | tail -1
+      - name: Render Netgear's support page (headless Chrome) and collect download links
+        if: ${{ inputs.urls == '' }}
+        run: |
+          mkdir -p rend && cd rend && npm i -s playwright-core@1.47.2 >/dev/null 2>&1
+          cat > r.js <<'R_EOF'
+          const { chromium } = require('playwright-core');
+          (async () => {
+            const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+            const pg = await b.newPage({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36' });
+            const urls = new Set();
+            const grab = s => { for (const m of (s.match(/https?:(?:\\?\/){2}[a-z0-9.]*downloads\.netgear\.com[^"'\s<>\\]*/gi) || [])) urls.add(m.replace(/\\\//g, '/')); };
+            pg.on('response', async r => { try { const ct = r.headers()['content-type'] || ''; if (/json|javascript|html|text/.test(ct)) grab(await r.text()); } catch (e) {} });
+            for (const u of ['https://www.netgear.com/support/product/mr1100/', 'https://www.netgear.com/support/product/mr1100/#download']) {
+              try { await pg.goto(u, { waitUntil: 'networkidle', timeout: 90000 }); } catch (e) { console.log('goto', u, e.message); }
+              await pg.waitForTimeout(8000);
+              for (const label of ['Downloads', 'Download', 'GPL', 'Open Source', 'Show more', 'More']) {
+                try { const l = pg.getByText(label, { exact: false }); const n = await l.count(); for (let i = 0; i < Math.min(n, 5); i++) { try { await l.nth(i).click({ timeout: 3000 }); await pg.waitForTimeout(3000); } catch (e) {} } } catch (e) {}
+              }
+              grab(await pg.content());
+              for (const h of await pg.$$eval('a', as => as.map(a => a.href))) grab(h);
+            }
+            console.log('rendered links:'); for (const u of [...urls].sort()) console.log('  ' + u);
+            require('fs').writeFileSync('../rendered.txt', [...urls].join('\n') + '\n');
+            await b.close();
+          })();
+          R_EOF
+          timeout 600 node r.js || echo "render failed"
       - name: Find, download, extract, compare
         env:
           URLS: ${{ inputs.urls }}
@@ -62,6 +89,7 @@ jobs:
                 [ "$c" = 200 ] && echo "$base/$n" >> links.txt
               done; done; done
             sed -i 's#^//#https://#' links.txt 2>/dev/null || true
+            grep -iE 'gpl' rendered.txt 2>/dev/null | grep -iE 'mr1100|9x50|nighthawk' >> links.txt || true
             sort -u links.txt -o links.txt 2>/dev/null || true
           else
             for u in $URLS; do echo "$u"; done > links.txt
