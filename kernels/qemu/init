@@ -5,6 +5,7 @@ mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev 2>/dev/nu
 echo "KERNEL $(uname -r) $(uname -v)"
 fail() { echo "RESULT FAIL: $*"; poweroff -f; sleep 9; }
 before=$(ls /sys/class/net | tr '\n' ' '); slab() { grep -c . /proc/modules; }
+[ -f /precheck.sh ] && { sh /precheck.sh; echo "PRECHECK exit=$?"; }
 dmesg -c > /dev/null
 net load /xlite_gro.ko; rc=$?
 dmesg | grep xlite_gro > /tmp/log; echo "load exit=$rc, log lines: $(wc -l < /tmp/log)"; cat /tmp/log

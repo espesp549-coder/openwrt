@@ -1,1 +1,1 @@
-sh mount uname ls tr dmesg insmod grep wc cat ip unshare sleep pidof awk nsenter mkdir dd sha256sum httpd wget echo poweroff
+sh mount uname ls tr dmesg insmod grep wc cat ip unshare sleep pidof awk nsenter mkdir dd sha256sum httpd wget echo poweroff zcat cut

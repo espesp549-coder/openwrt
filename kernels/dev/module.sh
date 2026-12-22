@@ -17,7 +17,7 @@ grep -vE '^(__stack_chk_fail|__aeabi_unwind_cpp_pr[01])$' /work/u > /work/called
 echo "options mentioned by the headers: $(wc -l < /work/opt), functions called: $(wc -l < /work/called)"
 sort -u $K/funcs.txt > /work/f; comm -13 /work/f /work/called > /work/more; [ -s /work/more ] && { echo "called but not in funcs.txt:"; cat /work/more; exit 6; }
 $G /work/opt /work/called $M/xlite_gro_kc.h 0x81 /work/gen
-cp /work/opt "$O/options.txt"; build; cp $M/xlite_gro.ko $M/xlite_gro_kc.h $M/xlite_gro.c "$O/"; H1=$(sha256sum < $M/xlite_gro.ko); build; H2=$(sha256sum < $M/xlite_gro.ko); [ "$H1" = "$H2" ] || { echo "FAIL: two builds differ"; exit 5; }
+cp /work/opt "$O/options.txt"; bash $K/mkprecheck.sh /work/opt /work/gen/k.config "$O/precheck.sh"; build; cp $M/xlite_gro.ko $M/xlite_gro_kc.h $M/xlite_gro.c "$O/"; H1=$(sha256sum < $M/xlite_gro.ko); build; H2=$(sha256sum < $M/xlite_gro.ko); [ "$H1" = "$H2" ] || { echo "FAIL: two builds differ"; exit 5; }
 FAIL=0; echo "sha256 ${H1%% *}, twice the same"
 echo "warnings in the module: $(grep -cE '/?xlite_gro[a-z_]*\.[ch]:[0-9]+:[0-9]+: warning' "$O/build.log" || true)"; grep -E 'xlite_gro[a-z_]*\.[ch]:[0-9]+:[0-9]+: warning' "$O/build.log" && FAIL=1 || true
 VM=$(strings -a "$O/xlite_gro.ko" | sed -n 's/^vermagic=//p'); echo "vermagic [$VM]"; [ "${VM% }" = "3.18.31 preempt mod_unload ARMv7 p2v8" ] || FAIL=1
