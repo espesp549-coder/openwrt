@@ -48,7 +48,10 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p out cache
-          case "$MSG" in *'[full]'*) echo "groups=$ALL" ;; *) echo "groups=[]" ;; esac >> "$GITHUB_OUTPUT"
+          # [full]: every group; [groups:A,R10F]: only those groups (full sizes), e.g. to rerun the ones that failed
+          G=$(printf '%s' "$MSG" | sed -n 's/.*\[groups:\([A-Za-z0-9,]*\)\].*/\1/p' | head -1)
+          if [ -n "$G" ]; then echo "groups=[\"$(echo "$G" | sed 's/,/","/g')\"]"
+          else case "$MSG" in *'[full]'*) echo "groups=$ALL" ;; *) echo "groups=[]" ;; esac; fi >> "$GITHUB_OUTPUT"
 
       # ---- caches: restore, build only on a miss, save at once
       - name: Toolchain (same key as the G5 workflows)

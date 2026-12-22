@@ -200,13 +200,25 @@ static netdev_tx_t fr_modem_xmit(struct sk_buff *skb, struct net_device *dev)
 		kfree_skb(skb);
 		return NETDEV_TX_OK;
 	}
+	skb_orphan(skb);		/* no socket destructor: a held packet may be freed in the hrtimer (hard irq) */
 	if (fr_chance(loss_ppm)) {
 		fr_lost++;
 		kfree_skb(skb);
 		return NETDEV_TX_OK;
 	}
-	if (fr_chance(corrupt_ppm))
+	if (fr_chance(corrupt_ppm)) {
+		/* the sender's skb is a TCP clone sharing data with its retransmit queue: corrupt a private copy,
+		 * or every retransmission carries the same bad byte (r10 G5: TCP gave up after ~960 s) */
+		struct sk_buff *c = skb_copy(skb, GFP_ATOMIC);
+
+		consume_skb(skb);
+		if (!c) {
+			fr_nomem++;
+			return NETDEV_TX_OK;
+		}
+		skb = c;
 		fr_corrupt_pkt(skb);
+	}
 	if (fr_chance(dup_ppm)) {
 		fr_dup++;
 		copies = 2;

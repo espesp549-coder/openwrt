@@ -6,6 +6,8 @@ PAT='local_softirq_pending|BUG:|kernel BUG|Oops|WARNING:|soft lockup|softlockup|
 case "$1" in
   start) echo "G5MARK start $2" > /dev/kmsg ;;
   check)
+    if ! dmesg | grep -qF "G5MARK start $2"; then   # the marker scrolled out of the ring buffer: lines may be lost
+      echo "DMESG_CHECK $2: FAIL"; echo "marker 'G5MARK start $2' is no longer in the kernel log (ring buffer overflowed)"; exit 1; fi
     hits=$(dmesg | awk -v m="G5MARK start $2" 'index($0,m){on=1;next} on' | grep -v G5MARK | grep -E "$PAT")
     if [ -n "$hits" ]; then echo "DMESG_CHECK $2: FAIL"; echo "$hits"; exit 1; fi
     echo "DMESG_CHECK $2: PASS (no match since marker)" ;;

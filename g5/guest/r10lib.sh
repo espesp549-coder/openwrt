@@ -38,7 +38,7 @@ r10_setup() {
   r10_topo > $R/topo.txt 2>&1 || { cat $R/topo.txt; return 1; }
   $G/servers.sh 2>&1 | tee $R/servers.txt
   ip netns exec srv python3 $G/chunksrv.py 10.0.0.1 > /tmp/chunk.log 2>&1 &
-  python3 $G/spliceproxy.py 10.1.0.1 9000 10.0.0.1 8090 > /tmp/proxy.log 2>&1 &
+  python3 -u $G/spliceproxy.py 10.1.0.1 9000 10.0.0.1 8090 > /tmp/proxy.log 2>&1 &
   sleep 3
   echo "fake_rmnet: $(dmesg | grep 'fake_rmnet:' | tail -1)"
 }
@@ -80,14 +80,31 @@ r10_stats() {
   echo "segs/skb=$spk cpu_ms/MB=$cpm mg_frames+=$fr mg_out+=$out mg_fed+=$(d mg_fed) mg_buffers+=$(d mg_buffers) mg_badsum+=$(d mg_badsum) mg_nomem+=$(d mg_nomem) mg_unsup+=$(d mg_unsup) mg_run_max=$(sed -n 's/^mg_run_max=//p' $b) af_seen+=$(d af_seen) af_dropped+=$(d af_dropped) af_out+=$(d af_out) trips+=$(d trips) lease_expired+=$(d lease_expired)"
 }
 
+# r10_get <ns|-> <url> <file> [curl options]: sha256 + bytes received + curl exit code
+#   -> "ms=.. Mbit/s=.. MATCH|MISMATCH bytes=<got>/<size> curl_rc=<rc> got=<sha>"
+r10_get() {
+  local ns=$1 url=$2 f=$3 pre="" want got t0 dt sz n rc m=MISMATCH; shift 3
+  [ "$ns" = - ] || pre="ip netns exec $ns"
+  want=$(want_sha $f); sz=$(stat -c %s /srv/g5/$f); t0=$(now_ms)
+  local tf=/tmp/r10g.$$.$RANDOM
+  got=$( ( $pre curl -sk --max-time 3000 "$@" -w '%{size_download}' -o /proc/self/fd/3 "$url" > $tf.n; echo $? > $tf.rc ) 3>&1 | sha256sum | cut -d' ' -f1)
+  dt=$(( $(now_ms) - t0 )); [ $dt -gt 0 ] || dt=1; n=$(cat $tf.n 2>/dev/null); rc=$(cat $tf.rc 2>/dev/null); rm -f $tf.n $tf.rc
+  [ "$want" = "$got" ] && m=MATCH
+  echo "ms=$dt Mbit/s=$(( sz * 8 / dt / 1000 )) $m bytes=${n:-?}/$sz curl_rc=${rc:-?} got=${got:0:16}"
+  [ $m = MATCH ]
+}
+r10_diag() {  # after a failed transfer
+  echo "   diag: $(tail -3 /tmp/proxy.log 2>/dev/null | tr '\n' ' ') | chunk: $(tail -2 /tmp/chunk.log 2>/dev/null | tr '\n' ' ') | tcp: $(ss -tn 2>/dev/null | awk 'NR>1{print $1}' | sort | uniq -c | tr '\n' ' ')"
+}
 # one download with counters: r10_dl <tag> <ns|-> <url> <file>  -> prints evidence, rc 0 on MATCH
 r10_dl() {
   local tag=$1 ns=$2 url=$3 f=$4 t0 t1 d rc mb
   cnt $R/r10_$tag.a; t0=$(cpu_ticks)
-  d=$(dl $ns "$url" $f); rc=$?
+  d=$(r10_get $ns "$url" $f); rc=$?
   t1=$(cpu_ticks); cnt $R/r10_$tag.b
   mb=$(( $(stat -c %s /srv/g5/$f) / 1048576 ))
-  echo "$tag: $(echo "$d" | grep -o 'ms=[0-9]* Mbit/s=[0-9]* [A-Z]*') $(r10_stats $R/r10_$tag.a $R/r10_$tag.b $mb $((t1 - t0)))"
+  echo "$tag: $d $(r10_stats $R/r10_$tag.a $R/r10_$tag.b $mb $((t1 - t0)))"
+  [ $rc = 0 ] || r10_diag
   return $rc
 }
 # N parallel 20 MB downloads, streamed: r10_par <N> <ns|-> <port> [rate]  -> prints matched count
@@ -95,9 +112,10 @@ r10_par() {
   local n=$1 ns=$2 port=$3 rate=${4:-} want i pids="" ok=0 pre=""
   want=$(want_sha f20m.bin); [ "$ns" = - ] || pre="ip netns exec $ns"
   mkdir -p /tmp/rp; rm -f /tmp/rp/*
-  for i in $(seq 1 $n); do ( $pre curl -s --max-time 2400 ${rate:+--limit-rate $rate} http://10.0.0.1:$port/f20m.bin | sha256sum | cut -d' ' -f1 > /tmp/rp/$i ) & pids="$pids $!"; done
+  for i in $(seq 1 $n); do ( r10_get $ns http://10.0.0.1:$port/f20m.bin f20m.bin ${rate:+--limit-rate $rate} > /tmp/rp/$i ) & pids="$pids $!"; done
   wait $pids
-  for i in $(seq 1 $n); do [ "$(cat /tmp/rp/$i)" = "$want" ] && ok=$((ok+1)); done
+  for i in $(seq 1 $n); do grep -q ' MATCH ' /tmp/rp/$i && ok=$((ok+1)); done
+  for i in $(seq 1 $n); do grep -q ' MATCH ' /tmp/rp/$i || echo "   parallel #$i: $(cat /tmp/rp/$i)" >&2; done
   echo $ok
 }
 

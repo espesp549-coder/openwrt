@@ -31,12 +31,15 @@ def down(src, dst):
     except Exception as e:
         sys.stderr.write('spliceproxy: %r\n' % (e,))
     finally:
+        sys.stderr.write('spliceproxy: down done, spliced total %d\n' % stats['spliced']); sys.stderr.flush()
         os.close(r); os.close(w)
         for s in (src, dst):
             try: s.close()
             except Exception: pass
 def serve(c):
+    sys.stderr.write('spliceproxy: client %r -> %s:%s\n' % (c.getpeername(), sys.argv[3], sys.argv[4])); sys.stderr.flush()
     s = socket.create_connection((sys.argv[3], int(sys.argv[4])))
+    sys.stderr.write('spliceproxy: connected\n'); sys.stderr.flush()
     threading.Thread(target=up, args=(c, s), daemon=True).start()
     down(s, c)
 L = socket.socket(); L.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
