@@ -26,6 +26,115 @@ index bc9c635..acd0c64 100644
  			return
  		}
  		if h.mux.Enabled {
+diff --git a/common/crypto/arm_test.go b/common/crypto/arm_test.go
+new file mode 100644
+index 0000000..71f2451
+--- /dev/null
++++ b/common/crypto/arm_test.go
+@@ -0,0 +1,103 @@
++package crypto_test
++
++import (
++	"crypto/ecdh"
++	"crypto/elliptic"
++	"crypto/sha256"
++	"encoding/hex"
++	"math/big"
++	"math/rand"
++	"testing"
++
++	"golang.org/x/crypto/chacha20poly1305"
++)
++
++// The digests come from Go's own code. The 32-bit ARM build replaces some of it
++// (build.sh, overlay/) and has to arrive at the same ones.
++func TestSameAsStandard(t *testing.T) {
++	r := rand.New(rand.NewSource(7))
++	b := func(n int) []byte { // random, often with long runs of ones or zeros
++		x := make([]byte, n)
++		r.Read(x)
++		switch r.Intn(8) {
++		case 0:
++			for i := range x {
++				x[i] = 255
++			}
++		case 1:
++			for i := n / 3; i < n; i++ {
++				x[i] = 255
++			}
++		case 2:
++			clear(x[n/4 : n*3/4])
++		}
++		return x
++	}
++	h := sha256.New()
++	check := func(name, want string) {
++		if got := hex.EncodeToString(h.Sum(nil)[:8]); got != want {
++			t.Errorf("%s: %s", name, got)
++		}
++		h.Reset()
++	}
++
++	for i := range 1500 {
++		k, _ := ecdh.X25519().NewPrivateKey(b(32))
++		pb := b(32)
++		if i%5 == 0 { // around the prime
++			for j := range pb {
++				pb[j] = 255
++			}
++			pb[0] = byte(200 + i/5%56)
++			if i%2 == 0 {
++				pb[31] = 127
++			}
++		}
++		p, _ := ecdh.X25519().NewPublicKey(pb)
++		s, err := k.ECDH(p)
++		h.Write(k.PublicKey().Bytes())
++		h.Write(s)
++		if err != nil {
++			h.Write([]byte("err"))
++		}
++	}
++	check("X25519", "3ed309c56b561461")
++
++	for i := range 6000 {
++		a, _ := chacha20poly1305.New(b(32))
++		n := r.Intn(200)
++		if i%50 == 0 {
++			n = r.Intn(17000)
++		}
++		m := b(n)
++		ad := b(r.Intn(40))
++		no := b(12)
++		c := a.Seal(nil, no, m, ad)
++		h.Write(c)
++		if d, err := a.Open(nil, no, c, ad); err != nil || string(d) != string(m) {
++			t.Fatal("cannot open its own message")
++		}
++		c[r.Intn(len(c))] ^= 1
++		if _, err := a.Open(nil, no, c, ad); err == nil {
++			t.Fatal("forgery accepted")
++		}
++	}
++	check("ChaCha20-Poly1305", "ab6b6b6b19da67be")
++
++	c := elliptic.P256()
++	for i := range 250 {
++		k := b(32)
++		if i%4 == 0 {
++			k = new(big.Int).Sub(c.Params().N, big.NewInt(int64(i))).Bytes()
++		}
++		x, y := c.ScalarBaseMult(k)
++		h.Write(x.Bytes())
++		h.Write(y.Bytes())
++		if x.Sign() != 0 {
++			x, y = c.ScalarMult(x, y, b(32))
++			h.Write(x.Bytes())
++			h.Write(y.Bytes())
++		}
++	}
++	check("P-256", "8be8508b5c0b2896")
++}
 diff --git a/common/errors/errors.go b/common/errors/errors.go
 index 7a35f25..571aa07 100644
 --- a/common/errors/errors.go
@@ -1820,6 +1929,20 @@ index 0000000..c8fa255
 +	older(20 * time.Minute)
 +	want("")
 +}
+diff --git a/transport/internet/reality/reality.go b/transport/internet/reality/reality.go
+index dca4e95..ecc4dcc 100644
+--- a/transport/internet/reality/reality.go
++++ b/transport/internet/reality/reality.go
+@@ -138,6 +138,9 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
+ 	}
+ 	uConn.UConn = utls.UClient(c, utlsConfig, *fingerprint)
+ 	{
++		if err := tls.PreferChaCha(uConn.UConn); err != nil {
++			return nil, err
++		}
+ 		uConn.BuildHandshakeState()
+ 		hello := uConn.HandshakeState.Hello
+ 		hello.SessionId = make([]byte, 32)
 diff --git a/transport/internet/system_dialer.go b/transport/internet/system_dialer.go
 index ceb6ebc..c6269dd 100644
 --- a/transport/internet/system_dialer.go
@@ -1866,6 +1989,179 @@ index 65bacf3..b389c89 100644
  	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
  		mitmServerName := session.MitmServerNameFromContext(ctx)
  		mitmAlpn11 := session.MitmAlpn11FromContext(ctx)
+diff --git a/transport/internet/tls/chacha.go b/transport/internet/tls/chacha.go
+new file mode 100644
+index 0000000..8eb940e
+--- /dev/null
++++ b/transport/internet/tls/chacha.go
+@@ -0,0 +1,69 @@
++package tls
++
++import (
++	"runtime"
++	"slices"
++
++	utls "github.com/refraction-networking/utls"
++	"github.com/xtls/xray-core/common/platform"
++)
++
++// chachaFirst: a 32-bit ARM has no AES instructions, and there AES-GCM takes
++// several times the CPU of ChaCha20-Poly1305. Chrome itself asks for ChaCha20
++// first on such devices, so its fingerprint stays a genuine one.
++//
++// XRAY_CHACHA_FIRST=off keeps the order of a desktop.
++var chachaFirst = func() bool {
++	switch platform.NewEnvFlag("xray.chacha.first").GetValue(func() string { return "" }) {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return false
++	case "1", "on":
++		return true
++	}
++	return runtime.GOARCH == "arm"
++}()
++
++// PreferChaCha puts ChaCha20 first in the ClientHello of a Chrome fingerprint,
++// like Chrome without AES instructions. Call it before the hello is used.
++func PreferChaCha(c *utls.UConn) error {
++	if !chachaFirst || c.ClientHelloID.Client != utls.HelloChrome_Auto.Client {
++		return nil
++	}
++	if err := c.BuildHandshakeState(); err != nil {
++		return err
++	}
++	if !reorder(c.HandshakeState.Hello.CipherSuites) {
++		return nil
++	}
++	return c.BuildHandshakeState()
++}
++
++// reorder tells whether it changed anything.
++func reorder(suites []uint16) bool {
++	rank := func(s uint16) int {
++		switch s {
++		case utls.TLS_CHACHA20_POLY1305_SHA256:
++			return 1
++		case utls.TLS_AES_128_GCM_SHA256, utls.TLS_AES_256_GCM_SHA384:
++			return 2
++		case utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305, utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305:
++			return 3
++		case utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
++			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:
++			return 4
++		}
++		return 0
++	}
++	// GREASE stays in front and the old suites behind
++	from := slices.IndexFunc(suites, func(s uint16) bool { return rank(s) > 0 })
++	if from < 0 {
++		return false
++	}
++	to := from
++	for to < len(suites) && rank(suites[to]) > 0 {
++		to++
++	}
++	before := slices.Clone(suites)
++	slices.SortStableFunc(suites[from:to], func(a, b uint16) int { return rank(a) - rank(b) })
++	return !slices.Equal(before, suites)
++}
+diff --git a/transport/internet/tls/chacha_test.go b/transport/internet/tls/chacha_test.go
+new file mode 100644
+index 0000000..8fe6585
+--- /dev/null
++++ b/transport/internet/tls/chacha_test.go
+@@ -0,0 +1,73 @@
++package tls
++
++import (
++	"context"
++	gotls "crypto/tls"
++	"io"
++	"net"
++	"net/http/httptest"
++	"testing"
++
++	utls "github.com/refraction-networking/utls"
++)
++
++func TestPreferChaCha(t *testing.T) {
++	defer func(v bool) { chachaFirst = v }(chachaFirst)
++	srv := httptest.NewTLSServer(nil)
++	defer srv.Close()
++	hello := func(id *utls.ClientHelloID, on, websocket bool, max uint16) (suites []uint16, used uint16) {
++		chachaFirst = on
++		l, _ := net.Listen("tcp", "127.0.0.1:0")
++		defer l.Close()
++		go func() {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			cfg := srv.TLS.Clone()
++			cfg.MaxVersion = max
++			cfg.GetConfigForClient = func(h *gotls.ClientHelloInfo) (*gotls.Config, error) { suites = h.CipherSuites; return nil, nil }
++			s := gotls.Server(c, cfg)
++			io.Copy(s, s)
++			c.Close()
++		}()
++		c, err := net.Dial("tcp", l.Addr().String())
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer c.Close()
++		u := UClient(c, &gotls.Config{InsecureSkipVerify: true, ServerName: "a.com"}, id).(*UConn)
++		if websocket {
++			err = u.WebsocketHandshakeContext(context.Background())
++		} else {
++			err = u.HandshakeContext(context.Background())
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		u.Write([]byte("hello"))
++		b := make([]byte, 5)
++		if _, err := io.ReadFull(u, b); err != nil || string(b) != "hello" {
++			t.Fatal(err)
++		}
++		return suites, u.ConnectionState().CipherSuite
++	}
++	for _, ws := range []bool{false, true} {
++		off, _ := hello(&utls.HelloChrome_Auto, false, ws, gotls.VersionTLS13)
++		on, used := hello(&utls.HelloChrome_Auto, true, ws, gotls.VersionTLS13)
++		if used != utls.TLS_CHACHA20_POLY1305_SHA256 {
++			t.Errorf("%x used", used)
++		}
++		if len(on) != len(off) || on[1] != 0x1303 || on[2] != 0x1301 || on[4] != 0xcca9 || on[5] != 0xcca8 || on[10] != off[10] {
++			t.Errorf("%x\n%x", off, on)
++		}
++		if _, used = hello(&utls.HelloChrome_Auto, true, ws, gotls.VersionTLS12); used != 0xcca8 && used != 0xcca9 {
++			t.Errorf("TLS 1.2: %x used", used)
++		}
++		a, _ := hello(&utls.HelloFirefox_Auto, false, ws, gotls.VersionTLS13)
++		b, _ := hello(&utls.HelloFirefox_Auto, true, ws, gotls.VersionTLS13)
++		if len(a) != len(b) || a[0] != b[0] {
++			t.Error("Firefox changed")
++		}
++	}
++}
+diff --git a/transport/internet/tls/tls.go b/transport/internet/tls/tls.go
+index 5cb8624..cadfdad 100644
+--- a/transport/internet/tls/tls.go
++++ b/transport/internet/tls/tls.go
+@@ -82,6 +82,14 @@ func (c *UConn) Close() error {
+ 	return c.Conn.Close()
+ }
+ 
++// HandshakeContext is the library's, with ChaCha20 first where AES is slow.
++func (c *UConn) HandshakeContext(ctx context.Context) error {
++	if err := PreferChaCha(c.UConn); err != nil {
++		return err
++	}
++	return c.UConn.HandshakeContext(ctx)
++}
++
+ func (c *UConn) HandshakeContextServerName(ctx context.Context) string {
+ 	if err := c.HandshakeContext(ctx); err != nil {
+ 		return ""
 diff --git a/transport/internet/websocket/connection.go b/transport/internet/websocket/connection.go
 index 97d0483..666c0a0 100644
 --- a/transport/internet/websocket/connection.go
