@@ -1,0 +1,12 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin; export PATH=/bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
+for m in virtio virtio_ring virtio_mmio virtio_net; do insmod /m/$m.ko; done; sleep 1
+ip link set lo up; ip addr add 172.31.0.2/24 dev eth0; ip link set eth0 up; ip route add default via 172.31.0.1
+cd /proc/sys/net; echo 8388608 > core/rmem_max; echo 8388608 > core/wmem_max; cd ipv4
+echo "4096 524288 8388608" > tcp_rmem; echo "4096 65536 8388608" > tcp_wmem; echo 0 > tcp_timestamps; echo 0 > tcp_slow_start_after_idle; echo cubic > tcp_congestion_control
+cd /; ulimit -n 8192; export GOMAXPROCS=1 GOGC=400; uname -r
+/old run -c /old.json >/old.log 2>&1 & 
+/new run -c /new.json >/new.log 2>&1 &
+sleep 8; echo READY; cat /old.log /new.log | tail -4
+while sleep 1; do for p in $(pidof old) $(pidof new); do awk '{printf "%s cpu %d ", $2, ($14+$15)*10}' /proc/$p/stat; echo -n "fd $(ls /proc/$p/fd | wc -l) rss $(awk '/VmRSS/{print $2}' /proc/$p/status) "; done; echo; grep -hE '^panic|^fatal|SIG' /old.log /new.log; dmesg | grep -iE 'oops|BUG|segfault' ; done
