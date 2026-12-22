@@ -770,10 +770,10 @@ index 77be4c2..042d722 100644
  				}
 diff --git a/proxy/vless/outbound/pace.go b/proxy/vless/outbound/pace.go
 new file mode 100644
-index 0000000..488c4be
+index 0000000..27fed6f
 --- /dev/null
 +++ b/proxy/vless/outbound/pace.go
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,452 @@
 +package outbound
 +
 +import (
@@ -841,10 +841,15 @@ index 0000000..488c4be
 +	up    paceSide
 +}
 +
++// paceClock does not move when somebody sets the time of the device.
++func paceClock(now time.Time) int64 { return int64(now.Sub(paceStart)) }
++
++var paceStart = time.Now()
++
 +type paceSide struct {
 +	p     *pacer
 +	isUp  bool
-+	next  atomic.Int64 // unix ns of the next tick
++	next  atomic.Int64 // the next tick, on the clock of paceClock
 +	last  time.Time
 +	flows map[*paceFlow]struct{}
 +	ring  [paceTicks]int64 // rate of the last ticks
@@ -853,12 +858,13 @@ index 0000000..488c4be
 +	win     int64         // what the windows add up to, 0: not limited yet
 +	since   time.Time     // limited since
 +	extra   time.Duration // delay on top of the base that is not ours
-+	refRate int64         // when the trip was last as it should be
++	refRate int64         // the average when the trip was last as it should be
 +	refAt   time.Time
 +	drainAt time.Time // the next drain
 +	settled time.Time // the queue is gone from here to drainTo
 +	drainTo time.Time
 +	drainEv time.Duration
++	probed  time.Time     // the last probe for a drain
 +	seen    time.Duration // the shortest trip of the present drain
 +	judge   bool          // the sample of the last drain is still to be looked at
 +}
@@ -895,7 +901,7 @@ index 0000000..488c4be
 +	p.mu.Lock()
 +	if p.base == 0 { // before this one can make a queue
 +		if rtt := tcpRTT(tcp); rtt > 0 {
-+			p.sampleLocked(rtt, time.Now())
++			p.sampleLocked(rtt, time.Now(), time.Now())
 +		}
 +	}
 +	p.mu.Unlock()
@@ -918,7 +924,7 @@ index 0000000..488c4be
 +		f.in = true
 +		f.s.join(f)
 +	}
-+	if now := time.Now(); now.UnixNano() >= f.s.next.Load() {
++	if now := time.Now(); paceClock(now) >= f.s.next.Load() {
 +		f.s.tick(now)
 +	}
 +}
@@ -968,20 +974,20 @@ index 0000000..488c4be
 +	return 16 << 10 // the link has stopped: leave it to TCP
 +}
 +
-+// sample is told the round trip of every handshake.
-+func (p *pacer) sample(rtt time.Duration, now time.Time) {
++// sample is told the round trip of every handshake, and when that began.
++func (p *pacer) sample(rtt time.Duration, start, now time.Time) {
 +	if rtt <= 0 {
 +		return
 +	}
 +	p.mu.Lock()
 +	defer p.mu.Unlock()
-+	p.sampleLocked(rtt, now)
++	p.sampleLocked(rtt, start, now)
 +}
 +
-+func (p *pacer) sampleLocked(rtt time.Duration, now time.Time) {
++func (p *pacer) sampleLocked(rtt time.Duration, start, now time.Time) {
 +	p.rtt, p.rttAt = rtt, now
 +	for _, s := range []*paceSide{&p.down, &p.up} {
-+		if s.judge && !now.Before(s.settled) && now.Before(s.drainTo) && (s.seen == 0 || rtt < s.seen) {
++		if s.judge && !start.Before(s.settled) && (s.seen == 0 || rtt < s.seen) {
 +			s.seen = rtt
 +		}
 +	}
@@ -1001,11 +1007,11 @@ index 0000000..488c4be
 +	p := s.p
 +	p.mu.Lock()
 +	every := min(max(p.base, 100*time.Millisecond), 250*time.Millisecond)
-+	if now.UnixNano() < s.next.Load() {
++	if paceClock(now) < s.next.Load() {
 +		p.mu.Unlock()
 +		return
 +	}
-+	s.next.Store(now.Add(every).UnixNano())
++	s.next.Store(paceClock(now.Add(every)))
 +	el := now.Sub(s.last)
 +	s.last = now
 +	var total, bulk int64
@@ -1037,24 +1043,34 @@ index 0000000..488c4be
 +	}
 +	if s.isUp && best != nil {
 +		if rtt := tcpRTT(best.conn); rtt > 0 {
-+			p.sampleLocked(rtt, now)
++			p.sampleLocked(rtt, now, now)
 +		}
 +	}
-+	draining := now.Before(s.drainTo)
++	draining := s.draining(now)
 +	if !draining {
 +		s.ring[s.pos] = total
 +		s.pos = (s.pos + 1) % paceTicks
 +	}
-+	var rate int64
++	var rate, sum, num int64
 +	for _, r := range s.ring {
-+		rate = max(rate, r)
++		if r > 0 {
++			rate = max(rate, r)
++			sum += r
++			num++
++		}
 +	}
 +	probe := p.probe
 +	if s.isUp || rate < paceMinRate || (now.Sub(p.rttAt) < paceProbe && !s.judge) {
 +		probe = nil
 +	}
-+	if s.judge && (now.Before(s.settled) || s.seen > 0) {
-+		probe = nil // not yet, or already answered
++	if s.judge {
++		switch {
++		case s.isUp:
++		case now.Before(s.settled) || s.seen > 0 || now.Sub(s.probed) < 500*time.Millisecond:
++			probe = nil // not yet, already answered, or under way
++		default:
++			s.probed = now
++		}
 +	}
 +	// Without handshakes to learn from (XRAY_PREWARM=0, a pool that has given
 +	// up) nobody would notice that the way has become longer.
@@ -1063,8 +1079,8 @@ index 0000000..488c4be
 +		s.releaseLocked()
 +	}
 +	if p.base > 0 && rate >= paceMinRate && bulk > 0 && !blind {
-+		s.checkLocked(now, rate)
-+		draining = now.Before(s.drainTo)
++		s.checkLocked(now, sum/num)
++		draining = s.draining(now)
 +		base, reserve := p.base+s.extra, p.reserve()
 +		other := &p.up
 +		if s.isUp {
@@ -1074,7 +1090,9 @@ index 0000000..488c4be
 +			// Traffic the other way: the acknowledgements wait in its queue.
 +			base += reserve
 +		}
-+		win := rate * int64(base+reserve) / int64(time.Second)
++		// About a fifth of a receive window goes to the kernel's overhead, so
++		// on a long way the reserve alone would leave no room to speed up.
++		win := rate * int64(max(base+reserve, base*3/2)) / int64(time.Second)
 +		if p.rtt < base+reserve/3 && now.Sub(p.rttAt) < 3*time.Second {
 +			// there is no queue: starting, or held back by losses
 +			if s.isUp {
@@ -1098,11 +1116,15 @@ index 0000000..488c4be
 +	}
 +}
 +
++func (s *paceSide) draining(now time.Time) bool {
++	return now.Before(s.drainTo) && (s.isUp || s.seen == 0)
++}
++
 +// checkLocked finds out whether the base is still right. A long trip at a low
 +// rate is either a slower link with our queue in front of it or a longer way,
 +// and the two look the same until the queue is gone. So the windows go down
 +// for a moment (a drain), and the trip after that is the answer.
-+func (s *paceSide) checkLocked(now time.Time, rate int64) {
++func (s *paceSide) checkLocked(now time.Time, avg int64) {
 +	p := s.p
 +	if s.win == 0 {
 +		return
@@ -1111,13 +1133,16 @@ index 0000000..488c4be
 +		s.drainEv = paceDrainMin
 +		s.drainAt = now.Add(paceDrain)
 +	}
-+	if now.Before(s.drainTo) {
++	if s.draining(now) {
 +		return
 +	}
 +	if s.judge {
 +		s.judge = false
 +		if s.seen == 0 {
-+			return // no answer
++			// no answer in time: not again at once, a drain costs speed
++			s.drainEv = min(2*s.drainEv, paceDrain)
++			s.drainAt, s.refRate = now.Add(s.drainEv), 0
++			return
 +		}
 +		over, was := s.seen-p.base, s.extra
 +		if over <= p.reserve() {
@@ -1126,9 +1151,10 @@ index 0000000..488c4be
 +			s.extra = over
 +		}
 +		if d := s.extra - was; d > p.reserve()/2 || d < -p.reserve()/2 {
-+			s.drainEv = paceDrainMin
++			s.drainEv = 2 * paceDrainMin
 +			if d > 0 { // the rate has suffered from it
-+				s.ring[s.pos] = max(s.ring[s.pos], s.refRate)
++				i := (s.pos + paceTicks - 1) % paceTicks // the slot at pos is overwritten next
++				s.ring[i] = max(s.ring[i], s.refRate)
 +			}
 +		} else {
 +			s.drainEv = min(2*s.drainEv, paceDrain)
@@ -1142,14 +1168,18 @@ index 0000000..488c4be
 +	}
 +	switch {
 +	case p.rtt <= p.base+s.extra+p.reserve()*5/4:
-+		s.refRate = max(rate, s.refRate*99/100)
++		s.refRate = max(avg, s.refRate*99/100)
 +		s.refAt = now
-+	case rate < s.refRate*93/100 && now.Sub(s.refAt) > 2*time.Second && now.Sub(s.drainTo) > s.drainEv:
++	case avg < s.refRate*95/100 && now.Sub(s.refAt) > 2*time.Second && now.Sub(s.drainTo) > s.drainEv:
 +		s.drainAt = now
 +	}
 +	if !now.Before(s.drainAt) {
 +		s.settled = now.Add(min(p.rtt+50*time.Millisecond, 700*time.Millisecond))
-+		s.drainTo = s.settled.Add(p.base + s.extra + 250*time.Millisecond)
++		if s.isUp {
++			s.drainTo = s.settled.Add(p.base + s.extra + 250*time.Millisecond)
++		} else { // time for a dial (up to four trips), but it ends with the answer
++			s.drainTo = s.settled.Add(4*min(p.rtt, 400*time.Millisecond) + 300*time.Millisecond)
++		}
 +		s.judge, s.seen = true, 0
 +	}
 +}
@@ -1162,7 +1192,7 @@ index 0000000..488c4be
 +			f.set = 0
 +			f.win.Store(0)
 +			if !s.isUp {
-+				f.conn.SetReadBuffer(paceMaxWin)
++				setWindow(f.conn, paceMaxWin)
 +			}
 +		}
 +	}
@@ -1192,16 +1222,16 @@ index 0000000..488c4be
 +		f.set = w
 +		f.win.Store(w)
 +		if !s.isUp { // the kernel doubles the number for its own overhead
-+			f.conn.SetReadBuffer(int(w))
++			setWindow(f.conn, int(w))
 +		}
 +	}
 +}
 diff --git a/proxy/vless/outbound/pace_test.go b/proxy/vless/outbound/pace_test.go
 new file mode 100644
-index 0000000..f33fb65
+index 0000000..52cf72c
 --- /dev/null
 +++ b/proxy/vless/outbound/pace_test.go
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,228 @@
 +//go:build linux
 +
 +package outbound
@@ -1259,7 +1289,7 @@ index 0000000..f33fb65
 +	for end := s.now.Add(d); s.now.Before(end); {
 +		s.now = s.now.Add(step)
 +		win := s.p.down.win
-+		if s.now.Before(s.p.down.drainTo) {
++		if s.p.down.draining(s.now) {
 +			win = win * int64(s.p.base+s.p.down.extra) / int64(s.p.base+s.p.down.extra+s.p.reserve()) / 2
 +		}
 +		if win == 0 {
@@ -1270,7 +1300,7 @@ index 0000000..f33fb65
 +		for _, f := range s.fs {
 +			f.n.Store(got * int64(step) / int64(time.Second) / int64(len(s.fs)))
 +		}
-+		s.p.sample(trip, s.now)
++		s.p.sample(trip, s.now, s.now)
 +		s.p.down.tick(s.now)
 +	}
 +	return
@@ -1278,7 +1308,7 @@ index 0000000..f33fb65
 +
 +func TestPaceQueue(t *testing.T) {
 +	s := newSim(t, 2)
-+	s.p.sample(50*time.Millisecond, s.now)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
 +	trip, got := s.run(10*time.Second, 5<<20, 50*time.Millisecond)
 +	if trip > 100*time.Millisecond || got != 5<<20 {
 +		t.Fatal(trip, got)
@@ -1292,7 +1322,7 @@ index 0000000..f33fb65
 +// The way becomes longer than what the base allows for: full speed must return.
 +func TestPaceLongerWay(t *testing.T) {
 +	s := newSim(t, 1)
-+	s.p.sample(50*time.Millisecond, s.now)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
 +	s.run(20*time.Second, 5<<20, 50*time.Millisecond)
 +	for _, rtt := range []time.Duration{110, 250, 60} {
 +		_, got := s.run(40*time.Second, 5<<20, rtt*time.Millisecond)
@@ -1307,7 +1337,7 @@ index 0000000..f33fb65
 +
 +func TestPaceRelease(t *testing.T) {
 +	s := newSim(t, 1)
-+	s.p.sample(50*time.Millisecond, s.now)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
 +	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
 +	f := s.fs[0]
 +	if f.win.Load() == 0 {
@@ -1372,7 +1402,7 @@ index 0000000..f33fb65
 +					return
 +				}
 +				f.add(int64(n))
-+				p.sample(time.Millisecond, time.Now())
++				p.sample(time.Millisecond, time.Now(), time.Now())
 +			}
 +		}()
 +	}
@@ -1385,7 +1415,7 @@ index 0000000..f33fb65
 +// Nobody measures the trip any more: the limits must go.
 +func TestPaceBlind(t *testing.T) {
 +	s := newSim(t, 1)
-+	s.p.sample(50*time.Millisecond, s.now)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
 +	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
 +	f := s.fs[0]
 +	if f.win.Load() == 0 {
@@ -1398,6 +1428,36 @@ index 0000000..f33fb65
 +	}
 +	if f.win.Load() != 0 || s.p.down.win != 0 {
 +		t.Fatal("limit kept")
++	}
++}
++
++// A drain that gets no answer must not follow another at once.
++func TestPaceNoAnswer(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	d := &s.p.down
++	d.drainAt = s.now
++	drained := 0
++	for range 200 { // 20 s with samples of dials that began too early
++		s.now = s.now.Add(101 * time.Millisecond)
++		s.fs[0].n.Store(500 << 10)
++		s.p.sample(90*time.Millisecond, s.now.Add(-time.Minute), s.now)
++		d.tick(s.now)
++		if d.draining(s.now) {
++			drained++
++		}
++	}
++	if drained == 0 || drained > 30 {
++		t.Fatal(drained, "of 200 ticks drained")
++	}
++}
++
++// The time of day going back must not stop the ticks.
++func TestPaceClock(t *testing.T) {
++	now := time.Now()
++	if a, b := paceClock(now), paceClock(now.Add(time.Second)); b-a != int64(time.Second) || a < 0 || a > int64(time.Hour) {
++		t.Fatal(a, b)
 +	}
 +}
 diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
@@ -1526,7 +1586,7 @@ index 2496d5e..b1ff20e 100644
  
 diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
 new file mode 100644
-index 0000000..f44dba3
+index 0000000..426d313
 --- /dev/null
 +++ b/proxy/vless/outbound/warm.go
 @@ -0,0 +1,498 @@
@@ -1865,7 +1925,7 @@ index 0000000..f44dba3
 +		if c.err == nil {
 +			c.tcp, sealed = rawTCP(c.conn)
 +			if c.tcp != nil && p.pace != nil {
-+				p.pace.sample(tcpRTT(c.tcp), time.Now())
++				p.pace.sample(tcpRTT(c.tcp), c.start, time.Now())
 +			}
 +		}
 +		p.mu.Lock()
@@ -2030,10 +2090,10 @@ index 0000000..f44dba3
 +}
 diff --git a/proxy/vless/outbound/warm_linux.go b/proxy/vless/outbound/warm_linux.go
 new file mode 100644
-index 0000000..0d65703
+index 0000000..22abc10
 --- /dev/null
 +++ b/proxy/vless/outbound/warm_linux.go
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,63 @@
 +package outbound
 +
 +import (
@@ -2084,12 +2144,25 @@ index 0000000..0d65703
 +	})
 +	return n
 +}
++
++// setWindow sets how much the other side may have under way. Setting the
++// receive buffer ends the kernel's own tuning, and on older kernels (3.18, for
++// one) the ceiling of the window (window_clamp) then stays where it was at that
++// moment: without raising it the window could shrink but never grow again.
++func setWindow(c *net.TCPConn, w int) {
++	c.SetReadBuffer(w)
++	if rc, err := c.SyscallConn(); err == nil {
++		rc.Control(func(fd uintptr) {
++			unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 2*paceMaxWin)
++		})
++	}
++}
 diff --git a/proxy/vless/outbound/warm_other.go b/proxy/vless/outbound/warm_other.go
 new file mode 100644
-index 0000000..ced763b
+index 0000000..c02d549
 --- /dev/null
 +++ b/proxy/vless/outbound/warm_other.go
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,16 @@
 +//go:build !linux
 +
 +package outbound
@@ -2104,6 +2177,8 @@ index 0000000..ced763b
 +func tcpRTT(*net.TCPConn) time.Duration { return 0 }
 +
 +func unacked(*net.TCPConn) int64 { return 0 }
++
++func setWindow(c *net.TCPConn, w int) { c.SetReadBuffer(w) }
 diff --git a/proxy/vless/outbound/warm_test.go b/proxy/vless/outbound/warm_test.go
 new file mode 100644
 index 0000000..9fb6e83

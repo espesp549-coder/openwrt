@@ -15,7 +15,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `bench/` | The simulators and measuring scripts |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `12e50fdfee427fcb4d4489289440d4b68fcf1c551b8579f8e4f8fa9c4449dd5c`.
+Go 1.24.7. The result must have sha256 `004d11e8eb4662094e4fca5d2c123284265b1323b7f121deb36ef976a00504f5`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -40,19 +40,23 @@ Go 1.24.7. The result must have sha256 `12e50fdfee427fcb4d4489289440d4b68fcf1c55
 
 ## Measured (simulation only, never run on the real device)
 Virtual machine with an ARM 3.16 kernel, RTT 50 ms, 40/15 Mbit, httpupgrade, before -> after:
-ping during a download 215 -> 80 ms, during an upload 447 -> 76 ms, same speed (38.9 and 14.6 Mbit/s); a page
+ping during a download 400 -> 87 ms, during an upload 472 -> 76 ms, same speed (39 and 14.6 Mbit/s); a page
 1.01 -> 0.62 s; a page during a download 4.16 -> 0.97 s; CPU for pages -22 %, for downloads about +2 %.
 
 ## Known limits
 - Uploads over TLS or ws are not governed.
-- On a link whose speed varies, uploads were 1 to 8 % slower. Download and upload together: 38.8/4.5 -> 33.2/12.6 Mbit/s.
-- The long abort/outage test (`bench/soak.py`) and `life.py` ran the ARM binary under `qemu-arm`, where the governor is
-  inactive. The governor itself has unit tests under `-race` and load tests on amd64 and in the virtual machine.
+- Download and upload together: 28.2/14.3 -> 35.4/10.3 Mbit/s (httpupgrade), it varies from run to run.
+- When the way becomes much longer in the middle of a download (160 -> 320 ms), it is slower for about 6 s.
+- The long abort test (`bench/soak.py`, 4320 connections) ran under `qemu-arm`, where the governor is inactive. With it
+  active: `bench/vm/stress.py` (aborts in mid-download, a dead link, a slow client, md5 of the data).
 - `half` tests fail when the server takes over 1 s to answer after the client's half-close. The original does the same
   (default UplinkOnly/DownlinkOnly).
 - One race report in `headers/http` `Conn.Close`: official code, not from these patches.
 
 ## Traps when testing
+- On kernels like 3.16/3.18, SO_RCVBUF freezes `window_clamp`: the window can shrink but not grow. `setWindow` raises the
+  clamp each time. A recent kernel hides this; test changes of the window in the virtual machine (`bench/vm/jump.sh`).
+- If `sysctl tcp_congestion_control=cubic` is refused in the namespace, the server silently stays on bbr. Set it outside too.
 - `qemu-arm` (user mode) returns 4 bytes for `TCP_INFO`: RTT 0, so the governor never starts. Use native amd64 builds
   or a virtual machine (`bench/vm`).
 - `bench/vm` holds the scripts only. The kernel (Debian jessie `linux-image-3.16.0-6-armmp-lpae`), busybox and the

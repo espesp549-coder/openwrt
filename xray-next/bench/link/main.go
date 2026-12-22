@@ -83,6 +83,7 @@ func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
 		at := free.Add(d)
 		if jump > 0 && now.Sub(began) > time.Duration(jump*1e9) {
 			at = at.Add(time.Duration(num("JUMP_MS", 60) * 1e6)) // the way has become longer
+			rate = base * num("RATE2", 1)                        // or the link faster
 		}
 		if vary { // delivered in order, in 5 ms steps with some retries
 			at = at.Truncate(5 * time.Millisecond).Add(5 * time.Millisecond)

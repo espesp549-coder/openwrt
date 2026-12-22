@@ -9,4 +9,4 @@ cd /; ulimit -n 8192; export GOMAXPROCS=1 GOGC=400; uname -r
 /old run -c /old.json >/old.log 2>&1 & 
 /new run -c /new.json >/new.log 2>&1 &
 sleep 8; echo READY; cat /old.log /new.log | tail -4
-while sleep 1; do for p in $(pidof old) $(pidof new); do awk '{printf "%s cpu %d ", $2, ($14+$15)*10}' /proc/$p/stat; done; echo; grep -hE '^panic|^fatal|SIG' /old.log /new.log; dmesg | grep -iE 'oops|BUG|segfault' ; done
+while sleep 1; do for p in $(pidof old) $(pidof new); do awk '{printf "%s cpu %d ", $2, ($14+$15)*10}' /proc/$p/stat; echo -n "fd $(ls /proc/$p/fd | wc -l) rss $(awk '/VmRSS/{print $2}' /proc/$p/status) "; done; echo; grep -hE '^panic|^fatal|SIG' /old.log /new.log; dmesg | grep -iE 'oops|BUG|segfault' ; done
