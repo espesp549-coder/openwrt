@@ -6,6 +6,8 @@ libc = ctypes.CDLL('libc.so.6', use_errno=True)
 libc.splice.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
 libc.splice.restype = ctypes.c_ssize_t
 SPLICE_F_MOVE, SPLICE_F_MORE = 1, 4
+# MORE on every write corks the last partial segment; only with a 5th argument 'more' (control run)
+OUT = SPLICE_F_MOVE | (SPLICE_F_MORE if sys.argv[5:] == ['more'] else 0)
 stats = {'spliced': 0}
 def up(a, b):
     try:
@@ -24,7 +26,7 @@ def down(src, dst):
             if n <= 0: break
             left = n
             while left:
-                m = libc.splice(r, None, dst.fileno(), None, left, SPLICE_F_MOVE | SPLICE_F_MORE)
+                m = libc.splice(r, None, dst.fileno(), None, left, OUT)
                 if m <= 0: raise OSError(ctypes.get_errno(), 'splice out')
                 left -= m
             stats['spliced'] += n

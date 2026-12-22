@@ -602,6 +602,7 @@ case $GROUP in
   R10X) r10_setup; run_tests XNOSG XHOLD XTOG ;;
   R10F) r10_setup; run_tests FCK FCOR FUNP FFAIL XTRIP XGEN ;;
   R10M) r10_setup; run_tests MEM ;;
+  R10?*) r10_setup; run_tests ${GROUP#R10} ;;   # one test per boot, e.g. R10MA, R10FCOR
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
   *) echo "unknown group [$GROUP]" ;;
 esac

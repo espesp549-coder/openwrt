@@ -39,6 +39,7 @@ r10_setup() {
   $G/servers.sh 2>&1 | tee $R/servers.txt
   ip netns exec srv python3 $G/chunksrv.py 10.0.0.1 > /tmp/chunk.log 2>&1 &
   python3 -u $G/spliceproxy.py 10.1.0.1 9000 10.0.0.1 8090 > /tmp/proxy.log 2>&1 &
+  python3 -u $G/spliceproxy.py 10.1.0.1 9001 10.0.0.1 8090 more > /tmp/proxy_more.log 2>&1 &
   sleep 3
   echo "fake_rmnet: $(dmesg | grep 'fake_rmnet:' | tail -1)"
 }
@@ -63,10 +64,11 @@ r10_mode() {  # r10_mode <A..E> [hold_us]
     D) echo 1 > $P/mg; echo 1 > $P/mg_any; echo 1 > $P/run_due ;;
     E) echo 1 > $P/mg; echo 1 > $P/mg_any; echo 1 > $P/run_due; echo 1 > $P/ackf ;;
   esac
-  echo 1 > $P/enabled; lease_fast
+  # Z, Y: controls, module loaded but off (Z: plain server, Y: 3-12 KB server)
+  case $m in Z|Y) echo 0 > $P/enabled ;; *) echo 1 > $P/enabled ;; esac; lease_fast
   echo "mode $m: mg=$(cget mg) mg_any=$(cget mg_any) run_due=$(cget run_due) ackf=$(cget ackf) pshfix=$(cget pshfix) hold_us=$(cget hold_us) enabled=$(cget enabled)"
 }
-srv_port() { case $1 in C|D|E) echo 8090 ;; *) echo 8080 ;; esac; }   # C-E: server writes 3-12 KB pieces
+srv_port() { case $1 in C|D|E|Y) echo 8090 ;; *) echo 8080 ;; esac; }   # C-E: server writes 3-12 KB pieces
 
 cpu_ticks() { awk '/^cpu /{print $2+$3+$4+$6+$7+$8}' /proc/stat; }
 tcp_csumerr() { awk '/^Tcp:/{if(!h){for(i=1;i<=NF;i++)if($i=="InCsumErrors")c=i;h=1}else print (c?$c:0)}' /proc/net/snmp; }
@@ -87,14 +89,14 @@ r10_get() {
   [ "$ns" = - ] || pre="ip netns exec $ns"
   want=$(want_sha $f); sz=$(stat -c %s /srv/g5/$f); t0=$(now_ms)
   local tf=/tmp/r10g.$$.$RANDOM
-  got=$( ( $pre curl -sk --max-time 3000 "$@" -w '%{size_download}' -o /proc/self/fd/3 "$url" > $tf.n; echo $? > $tf.rc ) 3>&1 | sha256sum | cut -d' ' -f1)
+  got=$( ( $pre curl -sk --max-time 3000 --speed-limit 1 --speed-time 300 "$@" -w '%{size_download}' -o /proc/self/fd/3 "$url" > $tf.n; echo $? > $tf.rc ) 3>&1 | sha256sum | cut -d' ' -f1)
   dt=$(( $(now_ms) - t0 )); [ $dt -gt 0 ] || dt=1; n=$(cat $tf.n 2>/dev/null); rc=$(cat $tf.rc 2>/dev/null); rm -f $tf.n $tf.rc
   [ "$want" = "$got" ] && m=MATCH
   echo "ms=$dt Mbit/s=$(( sz * 8 / dt / 1000 )) $m bytes=${n:-?}/$sz curl_rc=${rc:-?} got=${got:0:16}"
   [ $m = MATCH ]
 }
 r10_diag() {  # after a failed transfer
-  echo "   diag: $(tail -3 /tmp/proxy.log 2>/dev/null | tr '\n' ' ') | chunk: $(tail -2 /tmp/chunk.log 2>/dev/null | tr '\n' ' ') | tcp: $(ss -tn 2>/dev/null | awk 'NR>1{print $1}' | sort | uniq -c | tr '\n' ' ')"
+  echo "   diag: $(tail -3 /tmp/proxy.log 2>/dev/null | tr '\n' ' ') | chunk: $(tail -2 /tmp/chunk.log 2>/dev/null | tr '\n' ' ') | tcp: $(ss -tnoi 2>/dev/null | grep -A1 -E ':(9000|8090) ' | head -8 | tr -s ' \t\n' ' ')"
 }
 # one download with counters: r10_dl <tag> <ns|-> <url> <file>  -> prints evidence, rc 0 on MATCH
 r10_dl() {
@@ -130,6 +132,9 @@ test_r10mode() {   # $1 = mode
   n=$(r10_par 16 - $p 400k); [ "$n" = 16 ] || ok=0; ev="$ev | 16 slow (400 KB/s): $n/16"
   x=$(r10_dl ${m}_splice lan http://10.1.0.1:9000/big500m.bin big500m.bin) || ok=0; ev="$ev | splice proxy (LAN): $x"
   x=$(r10_dl ${m}_fwd lan http://10.0.0.1:$p/big500m.bin big500m.bin) || ok=0; ev="$ev | LAN forward: $x"
+  case $m in Z) # information only: does SPLICE_F_MORE in the test proxy explain the slow splice runs?
+    x=$(r10_get lan http://10.1.0.1:9000/f20m.bin f20m.bin --max-time 600); echo "CTRL splice 20 MB, module off, no MORE: $x"
+    x=$(r10_get lan http://10.1.0.1:9001/f20m.bin f20m.bin --max-time 600); echo "CTRL splice 20 MB, module off, MORE: $x" ;; esac
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "mode $m: $ev"
 }
@@ -342,6 +347,7 @@ test_XGEN() {      # dup ACKs at the moment a download (re)starts: ackf 0 vs 1, 
 }
 # test ids used by run_tests
 test_Q() { test_r10quick; }
+test_MZ() { test_r10mode Z; }; test_MY() { test_r10mode Y; }
 test_MA() { test_r10mode A; }; test_MB() { test_r10mode B; }; test_MC() { test_r10mode C; }
 test_MD() { test_r10mode D; }; test_ME() { test_r10mode E; }
 test_XLAN() { test_r10lanfaults; }; test_XBR() { test_r10bridge; }; test_XNOSG() { test_r10nosg; }
