@@ -47,6 +47,10 @@ jobs:
               code=$(curl -sSL --max-time 120 -A "Mozilla/5.0" -o page.html -w '%{http_code}' "$p" || echo fail)
               echo "page $p -> $code $(wc -c < page.html 2>/dev/null) bytes"
               grep -oiE '(https?:)?//[a-z0-9.]*netgear\.com/[^"'"'"' <>]*' page.html 2>/dev/null | grep -iE 'gpl' | grep -iE 'mr1100|nighthawk.?m1|9x50' >> links.txt || true
+              # discovery details: every downloads link, every GPL mention, tiny pages in full
+              echo "  downloads.netgear.com links:"; grep -oiE 'https?:[\/]+(www\.)?downloads\.netgear\.com[^"'"'"' <>]*' page.html | sed 's#\\/#/#g' | sort -u | head -40 | sed 's/^/    /'
+              echo "  GPL mentions:"; grep -oiE '.{0,120}gpl.{0,160}' page.html | sort -u | head -15 | sed 's/^/    /'
+              [ "$(wc -c < page.html)" -lt 4000 ] && { echo "  page body:"; head -c 1200 page.html | sed 's/^/    /'; echo; }
             done
             sed -i 's#^//#https://#' links.txt 2>/dev/null || true
             sort -u links.txt -o links.txt 2>/dev/null || true
