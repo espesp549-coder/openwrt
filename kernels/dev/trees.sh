@@ -19,4 +19,4 @@ ${CROSS}strip -g -o /work/r9.ko /w/kernels/out/r9/xlite_gro.ko; cmp -s /work/t/r
 for p in /w/kernels/data/*.diff.xz; do n=$(basename $p .diff.xz); xz -dc $p > /work/p; echo; echo "## $n"
 	(cd $SRC_PATH; patch -p1 -s -f --no-backup-if-mismatch < /work/p > /work/p.log 2>&1) && echo "patch applied" || { echo "PATCH NOT CLEAN:"; head -20 /work/p.log; }
 	if one $n; then cmp -s /work/t/ref/xlite_gro.ko /work/t/$n/xlite_gro.ko && echo "module: byte for byte the same as against 12.06.03.00" || echo "module: DIFFERENT"; python3 -I $K/tcmp.py ${CROSS}objdump $K/funcs.txt /work/t/ref/o /work/t/$n/o; else echo "DOES NOT COMPILE"; fi
-	(cd $SRC_PATH; patch -R -p1 -s -f --no-backup-if-mismatch < /work/p > /work/p.log 2>&1) || echo "patch could not be taken back: later results are not valid"; done; } > "$O"; cat "$O"
+	(cd $SRC_PATH; patch -R -p1 -s -f --no-backup-if-mismatch < /work/p > /work/p.log 2>&1) || echo "patch could not be taken back: later results are not valid"; done; } 2>&1 | tee "$O"

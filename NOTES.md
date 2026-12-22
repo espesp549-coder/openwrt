@@ -44,6 +44,7 @@
 
 ## Failed / traps
 - The `moved` test found three faults of the check that would have refused EVERY other kernel: tables without text in .rodata hashed as text, the tables of kallsyms.c itself, and the word `_end` (= upper limit). Fixed in xlite_gro_kcheck.h. Table words now: first two words, addresses masked.
+- run 51179101590: module PASS (check of the old revision), but fields-*.md ("NOT PROVEN" everywhere) and `trees` were INVALID: nothing compiled, make wanted to read Kconfig files that the cached tree lacks. Fixed in dev/run.sh, fields.py now stops if nothing compiled.
 - run 51176421808 module job: `__memzero` missing in funcs.txt. Fixed.
 - busybox insmod tries finit_module, then init_module: a refused module gives TWO equal log lines on a busybox that does this. One call = one line (kernels/qemu/net.c `net load`).
 - Vanilla test kernel must be built with KCFLAGS=-mword-relocations. The device kernel has no movt in the checked functions (0 of 10407 words); vanilla has, and then the same code at other addresses is refused (safe, but the `moved` test failed for that reason).

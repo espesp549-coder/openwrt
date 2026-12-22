@@ -12,7 +12,9 @@ def build():
     bad = [l for l in r.stdout.splitlines() if re.search(r' error: ', l)]
     for f in set(re.findall(r'\*\*\* \[(?:\S+: )?(\S+?\.o)\]', r.stdout)):
         if os.path.exists(od + '/' + f): os.remove(od + '/' + f)
-    return ocmp.table(objdump, [od + '/' + o for o in OBJ]), bad
+    T = ocmp.table(objdump, [od + '/' + o for o in OBJ])
+    if len(want & set(T)) < 20: print(r.stdout[-3000:]); sys.exit('only %d checked functions compiled' % len(want & set(T)))
+    return T, bad
 def edit(t, st, f, decl, move):
     m = re.search(r'^struct %s \{.*?^\}' % st, t, re.S | re.M); b = m.group(0)
     if move:
