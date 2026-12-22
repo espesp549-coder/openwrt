@@ -122,8 +122,12 @@ struct net_device{char name[16];rx_handler_func_t*rx_handler;void*rx_handler_dat
 #define dev_hold(d) ((d)->refs++)
 #define dev_put(d) ((d)->refs--)
 #define ASSERT_RTNL()
-#define rtnl_lock()
-#define rtnl_unlock()
+/* rtnl is a plain mutex: taking it twice deadlocks. In 3.18.31 nf_unregister_hook() ends in
+ * nf_queue_nf_hook_drop(), which takes rtnl_lock(): calling it with rtnl held hung the QEMU guest (r10.1). */
+static int mock_rtnl;
+static inline void mock_rtnl_lock(void){if(mock_rtnl){fprintf(stderr,"MOCK: rtnl_lock() while rtnl is held (deadlock)\n");abort();}mock_rtnl=1;}
+#define rtnl_lock() mock_rtnl_lock()
+#define rtnl_unlock() (mock_rtnl=0)
 #define synchronize_net()
 int netdev_rx_handler_register(struct net_device*,rx_handler_func_t*,void*); void netdev_rx_handler_unregister(struct net_device*);
 struct sock;struct packet_type{__be16 type;struct net_device*dev;int(*func)(struct sk_buff*,struct net_device*,struct packet_type*,struct net_device*);bool(*id_match)(struct packet_type*,struct sock*);void*af_packet_priv;};extern struct packet_type*the_pt;
@@ -154,7 +158,7 @@ struct notifier_block{int(*notifier_call)(struct notifier_block*,unsigned long,v
 #define THIS_MODULE 0
 struct nf_hook_ops{unsigned int(*hook)(const struct nf_hook_ops*,struct sk_buff*,const struct net_device*,const struct net_device*,int(*)(struct sk_buff*));int owner,pf,hooknum,priority;};extern struct nf_hook_ops*the_hook;
 #define nf_register_hook(o) (the_hook=(o),0)
-#define nf_unregister_hook(o) (the_hook=NULL)
+#define nf_unregister_hook(o) do{if(mock_rtnl){fprintf(stderr,"MOCK: nf_unregister_hook() with rtnl held: 3.18.31 nf_queue_nf_hook_drop() takes rtnl_lock() (deadlock)\n");abort();}the_hook=NULL;}while(0)
 #define skb_network_header(s) ((s)->data)
 /* ---- napi */
 struct napi_struct{unsigned long state;int weight;int(*poll)(struct napi_struct*,int);struct sk_buff*gro[8];int ngro;};

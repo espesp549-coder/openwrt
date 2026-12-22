@@ -144,3 +144,9 @@ The module is compiled against the G0-verified headers, so every offset below is
 - The r7.3 fast path was never built; r8 starts from r7.2.
 - r8 (final spec): fast path, so with diverting off, probe_only off and nothing queued, xg_rx returns PASS after rx_seen++ with no other work. NAPI weight 128 (3.18 prints a one-time "netif_napi_add() called with weight 128" notice); hold_pkts and poll_budget up to 128; with hold_us the poll takes max(poll_budget, hold_pkts), so a held batch reaches GRO in one poll, sorted by flow.
 - Forwarded vs local: no module counter. The kit reads /proc/net/snmp Ip ForwDatagrams and InDelivers per mode (fwd%). Forwarded merged skbs are re-segmented on egress (software GSO if the LAN device lacks TSO); that cost shows in softirq%.
+
+## Revision 10.2
+
+- **Bug (seen in G5 R10Q, QEMU):** writing `ackf=0` after `ackf=1` hung the writer forever. `xg_af_set` held `rtnl_lock` and called `nf_unregister_hook`; in 3.18.31 that ends in `nf_queue_nf_hook_drop()`, which takes `rtnl_lock` again (net/netfilter/nf_queue.c). The hung-task watchdog showed `xg_af_set -> nf_queue_nf_hook_drop -> __mutex_lock_slowpath`.
+- **Fix:** unregister the hook without rtnl (parameter writes are already serialized by the kernel's param lock), then take rtnl only to clear the state and flush the waiting ACKs, as the netdevice notifier does. No change to what the hook does.
+- **Harness:** the mocks now treat rtnl as a mutex: taking it twice, or calling `nf_unregister_hook` with it held, aborts. The random runs already switch ackf on and off, so the old code fails there.

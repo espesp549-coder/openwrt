@@ -60,6 +60,9 @@
  *   for one connection within ackf_us are reduced to the newest one (it says
  *   everything the older ones said). Duplicate ACKs, SACK, window probes and
  *   anything that is not a plain advancing ACK are never held or dropped.
+ * Revision 10.2: ackf 1 -> 0 no longer deadlocks. nf_unregister_hook() is called
+ *   without rtnl: in 3.18.31 it ends in nf_queue_nf_hook_drop(), which takes
+ *   rtnl_lock() itself (the QEMU guest hung there, G5 R10Q).
  * Revision 7: P1 diagnostics (non-merge reasons, ip_summed mix, active flows,
  * rmnet batch, CPU ns via local_clock); P2 idfix (per-flow IP ID for atomic
  * TCP, RFC 6864 4.1); P3 hold-and-sort in our queue (hrtimer, hold_us/
@@ -1567,20 +1570,30 @@ static int xg_af_set(const char *val, const struct kernel_param *kp)
 		return -EAGAIN;
 	if (v != 0 && v != 1)
 		return -EINVAL;
-	rtnl_lock();
+	/* parameter writes are serialized by the kernel's param lock */
 	if (v && !xg_af_on) {
+		rtnl_lock();
 		xg_af_gen++;
 		err = nf_register_hook(&xg_af_ops);
 		xg_af_on = !err;
+		xg_af = xg_af_on;
+		rtnl_unlock();
 	} else if (!v && xg_af_on) {
-		nf_unregister_hook(&xg_af_ops);	/* waits in synchronize_net */
+		/*
+		 * Not under rtnl: in 3.18.31 nf_unregister_hook() ends in nf_queue_nf_hook_drop(),
+		 * which takes rtnl_lock() (r10.1 hung here). It waits in synchronize_net, so no
+		 * hook call is running afterwards; the ACKs it left are flushed under rtnl, like
+		 * the netdevice notifier that frees them when the LAN device goes away.
+		 */
+		nf_unregister_hook(&xg_af_ops);
+		rtnl_lock();
 		xg_af_on = 0;
+		xg_af = 0;
 		local_bh_disable();
 		xg_acks_flush();
 		local_bh_enable();
+		rtnl_unlock();
 	}
-	xg_af = xg_af_on;
-	rtnl_unlock();
 	return err;
 }
 
