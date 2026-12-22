@@ -138,8 +138,14 @@ static const char xg_kc_names[] __initconst =
 	"memset\0"
 	"simple_strtoul\0"
 	"strlen\0"
-	"__memzero\0";
-static const u32 xg_kc_hash[122][2] __initconst = {
+	"__memzero\0"
+	"ether_setup\0"
+	"register_netdevice\0"
+	"__run_hrtimer\0"
+	"notifier_call_chain\0"
+	"skb_checksum_help\0"
+	"skb_partial_csum_set\0";
+static const u32 xg_kc_hash[128][2] __initconst = {
 	{ 0x75ce97ad, 0xafb73d82 },
 	{ 0xbecd0ecd, 0x852ced42 },
 	{ 0x7f283fe8, 0x8ae249b9 },
@@ -262,6 +268,12 @@ static const u32 xg_kc_hash[122][2] __initconst = {
 	{ 0x76cb4c9b, 0xf2b6b981 },
 	{ 0x4964a081, 0x9591eee0 },
 	{ 0x75ca7269, 0xce942eae },
+	{ 0xc0b54edf, 0x960fbff2 },
+	{ 0x24957070, 0x91ff9d8f },
+	{ 0x87e71355, 0xb32797b9 },
+	{ 0xaa452244, 0x57a9c022 },
+	{ 0xdfe74ef8, 0xb0688501 },
+	{ 0x7fe7807c, 0xf1f517a5 },
 };
 /* patched at boot: function, positions, 0xffff */
 static const u16 xg_kc_pv[] __initconst = { 80, 103, 0xffff, 0xfffe };
