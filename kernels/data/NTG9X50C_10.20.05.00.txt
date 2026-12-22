@@ -1,6 +1,6 @@
 == https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_10.20.05.00-opensourcefiles.tgz
 archive 329881216 bytes sha256 1226546e33240f8b361c57a3615836b2b380184bb774cf30311fe8bd821aed8b
-/home/runner/work/openwrt/openwrt/w.pQgW/x
+/home/runner/work/openwrt/openwrt/w.y1iY/x
 GPLv2+
 GPLv2+/base-passwd-3.5.29-r1_noshadow.patch
 GPLv2+/conntrack-tools-1.0.1-r1_conntrack-tools-NULL.patch

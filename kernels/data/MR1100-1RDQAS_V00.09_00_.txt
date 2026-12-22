@@ -1,6 +1,6 @@
 == https://archive.org/download/netgearfirmwaresgpl/MR1100-1RDQAS_V00.09_00_-opensourcefiles.tgz
 archive 329924281 bytes sha256 2788f0100d798400a95946b8fe28563023c513da83b59ecd1cb718f974643801
-/home/runner/work/openwrt/openwrt/w.q0aa/x
+/home/runner/work/openwrt/openwrt/w.oGTg/x
 GPLv2+
 GPLv2+/base-passwd-3.5.29-r1_noshadow.patch
 GPLv2+/conntrack-tools-1.0.1-r1_conntrack-tools-NULL.patch
