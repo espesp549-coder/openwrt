@@ -41,6 +41,10 @@ jobs:
             -e GPL_URL="${{ github.event.inputs.gpl_url }}" -e TOOLCHAIN="${{ github.event.inputs.toolchain }}" -e SRC_PATH="${{ github.event.inputs.src_path }}" -e OUT_PATH="${{ github.event.inputs.out_path }}" -e IRF_MTIME="${{ github.event.inputs.irf_mtime }}" \
             ubuntu:18.04 bash g0/build.sh 2>&1 | tee g0-log.txt
           exit ${PIPESTATUS[0]}
+      - name: Module as text (sessions that cannot download artifacts take it from this log)
+        run: |
+          K=$(sudo find g0-out -name xlite_gro.ko | head -1); [ -n "$K" ]
+          echo "KO-SHA256 $(sudo sha256sum "$K")"; echo "KO-BEGIN"; sudo gzip -9nc "$K" | base64 -w 200; echo "KO-END"
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
