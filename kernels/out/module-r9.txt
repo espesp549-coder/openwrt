@@ -1,0 +1,10 @@
+left out: rmnet_map_ingress_handler has 0 symbols
+left out: _rmnet_set_ingress_data_format has 0 symbols
+left out: pskb_copy has 0 symbols
+left out: ipa3_rx_common has 0 symbols
+left out: apps_ipa_packet_receive_notify has 2 symbols
+left out: kallsyms_expand_symbol has 0 symbols
+PASSED: 125 functions and the configuration -> /work/xlite_gro/xlite_gro_kc.h
+options mentioned by the headers: 523, functions called: 51
+called but not in funcs.txt:
+__memzero
