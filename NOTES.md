@@ -54,6 +54,8 @@
 - Task 3 DONE: branch xray-next-fix, PR 3, files sent. Median of 3 at 130 Mbit/s off/old/new/new 100 ms: steady 125/32/125/125, varying 78/26/80/80.
 - Files for the panel: kernels/out/release/ (r9 + check, stripped; precheck.sh; SHA256SUMS).
 
+- run 51182914645: all diffs are here (kernels/data/*.diff.xz). `trees` over all of them started by the push that added this line. Report files were sent to the owner (zip, REPORT, PANEL, FIRMWARE-TABLE), the table needs the results of `trees`.
+
 ## Failed / traps
 - QEMU init wanted merging without hold_us too: depends on host timing, one run failed for that. Only the hold mode has to merge now.
 - job collect (b): red only because its commit conflicted on ref.txt. Results now go through kernels/dev/commit.sh.
