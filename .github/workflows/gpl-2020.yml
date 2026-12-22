@@ -52,6 +52,15 @@ jobs:
               echo "  GPL mentions:"; grep -oiE '.{0,120}gpl.{0,160}' page.html | sort -u | head -15 | sed 's/^/    /'
               [ "$(wc -c < page.html)" -lt 4000 ] && { echo "  page body:"; head -c 1200 page.html | sed 's/^/    /'; echo; }
             done
+            curl -sSL --max-time 120 -A "Mozilla/5.0" -o prod.html https://www.netgear.com/support/product/mr1100/ || true
+            echo "  product page api/script hints:"; grep -oiE '"(https?:)?[^"]*(api|graphql|download|getProduct|support)[^"]*"' prod.html | sort -u | head -40 | sed 's/^/    /'
+            # Netgear's own GPL folder: try the usual file names (HEAD only)
+            for v in "$NEW" "$OLD"; do for n in MR1100_V${v}_GPL.zip MR1100_V${v}_GPL.tar.gz MR1100_V${v}_GPL.tgz MR1100_V${v}_src.tar.gz \
+                MR1100_V${v}_00_GPL.zip MR1100NAS_V${v}_00_GPL.zip MR1100EUS_V${v}_00_GPL.zip MR1100-100NAS_V${v}_GPL.zip MR1100_GPL_V${v}.zip MR1100_GPL_V${v}.tar.gz; do
+              for base in https://www.downloads.netgear.com/files/GPL https://www.downloads.netgear.com/files/GDC/MR1100; do
+                c=$(curl -sI -o /dev/null -w '%{http_code}' --max-time 30 -A "Mozilla/5.0" "$base/$n"); echo "  probe $c $base/$n"
+                [ "$c" = 200 ] && echo "$base/$n" >> links.txt
+              done; done; done
             sed -i 's#^//#https://#' links.txt 2>/dev/null || true
             sort -u links.txt -o links.txt 2>/dev/null || true
           else
