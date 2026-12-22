@@ -1,9 +1,9 @@
 # ping.py <port> <downloads> <uploads> <seconds>: ping (one open connection, 20/s), first byte of new connections, Mbit/s
-import socket,threading,time,sys
+import os,socket,threading,time,sys
 port,nd,nu,T=int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3]),float(sys.argv[4])
 stop=False;dn=[0]*16;up=[0]*16
 def con(k):
-    s=socket.create_connection(('127.0.0.1',port));s.setsockopt(6,1,1);s.settimeout(15);s.sendall(k);return s
+    s=socket.create_connection((os.environ.get('HOST','127.0.0.1'),port));s.setsockopt(6,1,1);s.settimeout(15);s.sendall(k);return s
 def D(i):
     s=con(b'D');b=bytearray(1<<18)
     while not stop:dn[i]+=s.recv_into(b)
