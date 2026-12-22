@@ -99,3 +99,11 @@
 - Hosts added to the Default environment with the owner's card: www.downloads.netgear.com, archive.org, android.googlesource.com, git.codelinaro.org (archive.org's download nodes ia*.us.archive.org are still blocked).
 - add_repo jla3378/MR1100-Kernel was refused: do not go around it.
 - Plan idea: run the whole check from the panel BEFORE insmod, read-only: /proc/kallsyms + /proc/config.gz + kernel text through /dev/mem (DEVMEM=y, STRICT_DEVMEM off in the owner's config). Gives names of all differences and a short code. Not tried on a router.
+
+## 2026-12-22: step 1 of the plan (approved; emulation only, no router) - DONE, sent to the owner
+- Owner's order: xlite-step1.md. Only step 1 now. Waiting: xup, r10.2, automatic start (rule: 3 routers with the same uname -v, 14 days each), Xray simulation. Step 6 not done. The letter to Netgear is the owner's.
+- The files of step 1 are NOT to be committed to this public repository. They went to the owner as xlite-step1-result.zip (local: $S/step1, $S/out/xlite-step1-result).
+- Proven in emulation: the new check and the check inside the module give the same answer in the 8 cases; same differing functions in Go and C. A field added before `init` in struct module: insmod succeeds but the module's own check never runs, only the check before insmod refuses it.
+- All 61 loader fields proven by functions of the list (Qualcomm source; the 73 added functions are equal to the owner's kernel file). Not provable: a field added behind the last one and used only by a function outside the list.
+- Not proven: anything on a router; the full panel (its other files are not here).
+- Released module r9kc unchanged.

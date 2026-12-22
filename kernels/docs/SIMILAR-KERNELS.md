@@ -14,7 +14,7 @@
 - rmnet_perf_tcp_opt.c: next sequence number must match, options byte for byte equal, same payload length, at most 50 packets and a size limit per flow; SYN/FIN/RST/URG/CWR/PSH or an empty ACK: first the held flow goes up, then napi_gro_flush, then the packet itself, then napi_gro_flush again. Out of order: flow first, then the packet. This is the order to compare `mg` with.
 
 ## Seen only in search results (pages not opened)
-- 12.05.05.12: users saw build date 2019/11/26. GitHub jla3378/MR1100-Kernel: `3.18.31 #1 PREEMPT Tue Nov 26 17:24:37 PST 2019`. Probably the same firmware. Repository not opened by me: attaching it was refused.
+- 12.05.05.12: users saw build date 2019/11/26. GitHub jla3378/MR1100-Kernel: `3.18.31 #1 PREEMPT Tue Nov 26 17:24:37 PST 2019`. Probably the same firmware. Repository not opened by me: attaching it was refused. Correction by the owner: the source in that repository is Netgear's published 12.05.05.00 source, so it says nothing about the kernel of Nov 2019; only its config.gz might come from that router.
 - 4PDA: a post with the owner's exact kernel line (Fri Oct 12 12:15:16 PDT 2018).
 - Build dates: 12.06.11.00 and 12.05.05.14 2020/01/24, 12.06.21.00 2021/01/08, 12.06.39.00 2021/05/10. 12.06.08.00: owner says 2019/10/16, not confirmed by me.
 - ZTE MF286D modem: 3.18.31 #1 PREEMPT Fri Nov 27 11:53:02 CST 2020, another one from July 2023. Sierra EM7565: mdm9650-perf 3.18.31, 2019-06-28. No kernel source of theirs found.
