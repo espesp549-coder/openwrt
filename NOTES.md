@@ -56,6 +56,8 @@
 
 - run 51182914645: all diffs are here (kernels/data/*.diff.xz). `trees` over all of them started by the push that added this line. Report files were sent to the owner (zip, REPORT, PANEL, FIRMWARE-TABLE), the table needs the results of `trees`.
 
+- run 51191230068 `trees`, all 6 differing sources: 128 checked functions the same; module byte-identical for 12.05.05.00/.04, same code and data (only compiler-made symbol names differ) for 10.20.05.00/.02, RDMES/EEEUS, RDQAS. Task 1 is done with r9. Left: move the check to r10.2 (other session still testing at fd68213311).
+
 ## Failed / traps
 - QEMU init wanted merging without hold_us too: depends on host timing, one run failed for that. Only the hold mode has to merge now.
 - job collect (b): red only because its commit conflicted on ref.txt. Results now go through kernels/dev/commit.sh.
