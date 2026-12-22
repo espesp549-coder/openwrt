@@ -17,7 +17,7 @@ env:
   GPL_URL: https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_12.06.03.00-opensourcefiles.tgz
   SRC_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work-shared/mdm9650/kernel-source
   OUT_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work/mdm9650-oe-linux-gnueabi/linux-quic/git-invalidgit-r3/build
-  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8"]'
+  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8","R10A","R10C","R10E","R10X","R10F","R10M"]'
 
 jobs:
   harness:
@@ -159,7 +159,7 @@ jobs:
     needs: [build, harness]
     uses: ./.github/workflows/xlite-gro-qemu.yml
     with:
-      groups: '["smoke"]'
+      groups: '["smoke","R10Q"]'
       big1_mb: '200'
       big5_mb: '100'
       image: 1500M

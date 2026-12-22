@@ -22,6 +22,8 @@ bash /w/g5/scripts/build_xlite.sh
 if [ ! -f /w/out/hello/hello.ko ]; then bash /w/g5/scripts/build_hello.sh; fi
 if [ -f /w/g5/fake_rmnet/fake_rmnet.c ]; then
   echo "== 3 fake_rmnet"; rm -rf /w/out/fake; mkdir -p /w/out/fake; cp /w/g5/fake_rmnet/* /w/out/fake/
+  sed -n '/XG_RMNET_BEGIN/,/XG_RMNET_END/p' /w/xlite_gro/xlite_gro.c > /w/out/fake/xg_layout.h   # the very layout xlite_gro uses
+  grep -q 'struct rmnet_phys_ep_conf_s' /w/out/fake/xg_layout.h
   [ -f /w/out/fake/Kbuild ] || printf 'obj-m := fake_rmnet.o\nccflags-y := -Wall\n' > /w/out/fake/Kbuild
   make -s -C /w/linux ARCH=arm CROSS_COMPILE=$CROSS LOCALVERSION= M=/w/out/fake modules
 fi

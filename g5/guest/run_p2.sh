@@ -2,6 +2,7 @@
 # G5 phase 2: tests of brief section 7 on the QEMU guest. Group from the kernel cmdline (g5group=...).
 # Rules: xlite_gro is loaded only here (QEMU guest). Never `rmmod -f`.
 . /opt/g5/p2lib.sh
+. /opt/g5/r10lib.sh
 GROUP=$(sed -n 's/.*g5group=\([^ ]*\).*/\1/p' /proc/cmdline)
 echo "=== G5 BEGIN ==="
 echo "G5 PHASE2 GROUP=$GROUP"
@@ -594,6 +595,13 @@ case $GROUP in
   A34) setup_net; run_tests 0 3 4 ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
+  R10Q) r10_setup; run_tests Q XTRIP XGEN ;;
+  R10A) r10_setup; run_tests MA MB ;;
+  R10C) r10_setup; run_tests MC MD ;;
+  R10E) r10_setup; run_tests ME XLAN XBR ;;
+  R10X) r10_setup; run_tests XNOSG XHOLD XTOG ;;
+  R10F) r10_setup; run_tests FCK FCOR FUNP FFAIL XTRIP XGEN ;;
+  R10M) r10_setup; run_tests MEM ;;
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
   *) echo "unknown group [$GROUP]" ;;
 esac

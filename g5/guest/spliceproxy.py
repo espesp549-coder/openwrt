@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# TCP proxy on the router like Xray: client -> server bytes by recv/send, server -> client by
+# splice(socket -> pipe -> socket) through libc (Python 3.9 has no os.splice). usage: spliceproxy.py LISTEN_IP PORT DEST_IP DEST_PORT
+import socket, threading, os, sys, ctypes
+libc = ctypes.CDLL('libc.so.6', use_errno=True)
+libc.splice.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+libc.splice.restype = ctypes.c_ssize_t
+SPLICE_F_MOVE, SPLICE_F_MORE = 1, 4
+stats = {'spliced': 0}
+def up(a, b):
+    try:
+        while True:
+            d = a.recv(65536)
+            if not d: break
+            b.sendall(d)
+    except Exception: pass
+    try: b.shutdown(socket.SHUT_WR)
+    except Exception: pass
+def down(src, dst):
+    r, w = os.pipe()
+    try:
+        while True:
+            n = libc.splice(src.fileno(), None, w, None, 262144, SPLICE_F_MOVE | SPLICE_F_MORE)
+            if n <= 0: break
+            left = n
+            while left:
+                m = libc.splice(r, None, dst.fileno(), None, left, SPLICE_F_MOVE | SPLICE_F_MORE)
+                if m <= 0: raise OSError(ctypes.get_errno(), 'splice out')
+                left -= m
+            stats['spliced'] += n
+    except Exception as e:
+        sys.stderr.write('spliceproxy: %r\n' % (e,))
+    finally:
+        os.close(r); os.close(w)
+        for s in (src, dst):
+            try: s.close()
+            except Exception: pass
+def serve(c):
+    s = socket.create_connection((sys.argv[3], int(sys.argv[4])))
+    threading.Thread(target=up, args=(c, s), daemon=True).start()
+    down(s, c)
+L = socket.socket(); L.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+L.bind((sys.argv[1], int(sys.argv[2]))); L.listen(64)
+while True:
+    c, _ = L.accept(); threading.Thread(target=serve, args=(c,), daemon=True).start()
