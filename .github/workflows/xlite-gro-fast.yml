@@ -1,0 +1,177 @@
+# Fast loop for the xlite-gro-r10 branch. Starts by itself on a push to that branch, so it does not have to exist
+# on the default branch. First run: long (fills the caches). Later runs build only the module.
+#   normal push          harness + device build with G4 + quick QEMU group
+#   commit message with [full]   the same, then every QEMU group, in parallel
+# The full G0 (xlite-gro-g0.yml) is run once, on the final source: its .ko must have the same sha256 as the one here.
+name: xlite-gro fast
+on:
+  push:
+    branches: [xlite-gro-r10]
+    paths: ['xlite_gro/**', 'g5/**', 'ci/**', 'harness/**', '.github/workflows/xlite-gro-fast.yml']
+  workflow_dispatch:
+concurrency:
+  group: xlite-gro-fast-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TIMES: out/times.txt
+  GPL_URL: https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_12.06.03.00-opensourcefiles.tgz
+  SRC_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work-shared/mdm9650/kernel-source
+  OUT_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work/mdm9650-oe-linux-gnueabi/linux-quic/git-invalidgit-r3/build
+  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8"]'
+
+jobs:
+  harness:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real xlite_gro.c with mocks, ASan and UBSan
+        run: |
+          cd harness
+          sudo sysctl -q vm.mmap_rnd_bits=28   # ASan and newer runner kernels
+          sh b.sh ../xlite_gro/xlite_gro.c h10; test -x h10
+          set -o pipefail
+          ./h10 0 300 1 | tail -1 | tee r0.txt; ./h10 2 300 1 | tail -1 | tee r2.txt
+          grep -q '^OK' r0.txt; grep -q '^OK' r2.txt
+          (sh many.sh 1 15 > m1.txt & sh many.sh 16 30 > m2.txt & wait); cat m1.txt m2.txt
+          test "$(cat m1.txt m2.txt | grep -c 'failed=0$')" = 2
+
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    outputs:
+      groups: ${{ steps.g.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: g
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          mkdir -p out cache
+          case "$MSG" in *'[full]'*) echo "groups=$ALL" ;; *) echo "groups=[]" ;; esac >> "$GITHUB_OUTPUT"
+
+      # ---- caches: restore, build only on a miss, save at once
+      - name: Toolchain (same key as the G5 workflows)
+        id: tc
+        uses: actions/cache/restore@v4
+        with:
+          path: tc
+          key: tc-arm-linux-gnueabi-binutils2.25-gcc4.9.2-u1804-${{ hashFiles('g5/scripts/build_toolchain.sh') }}
+      - name: Device kernel tree, prepared
+        id: dev
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/devtree.tgz
+          key: xg-devtree-1-${{ hashFiles('ci/dev_prep.sh', 'devinfo.txt') }}
+      - name: Test kernel, built
+        id: tk
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/testkernel.tgz
+          key: xg-testkernel-1-${{ hashFiles('g5/scripts/build_kernel.sh', 'g5/kernel/*.config', 'ci/pack_testkernel.sh') }}
+      - name: Root filesystem (same key as the G5 workflows)
+        id: rootfs
+        uses: actions/cache/restore@v4
+        with:
+          path: rootfs-base.tar
+          key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
+
+      - name: Free disk (first run only)
+        if: steps.tc.outputs.cache-hit != 'true' || steps.dev.outputs.cache-hit != 'true' || steps.tk.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+
+      - name: Build toolchain
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p tc
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" ubuntu:18.04 bash /w/g5/scripts/build_toolchain.sh > out/toolchain.log 2>&1 || { tail -40 out/toolchain.log; exit 1; }
+      - uses: actions/cache/save@v4
+        if: steps.tc.outputs.cache-hit != 'true'
+        with:
+          path: tc
+          key: ${{ steps.tc.outputs.cache-primary-key }}
+
+      - name: Prepare device tree (no kernel build)
+        if: steps.dev.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" -e GPL_URL -e SRC_PATH -e OUT_PATH ubuntu:18.04 bash -c '
+            for i in 1 2 3 4 5; do apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates xz-utils bzip2 make bc python3 python gcc libc6-dev file cpio perl >/dev/null && break; sleep 15; done
+            command -v python2 >/dev/null || ln -sf /usr/bin/python2.7 /usr/bin/python2
+            bash /w/ci/dev_prep.sh'
+      - uses: actions/cache/save@v4
+        if: steps.dev.outputs.cache-hit != 'true'
+        with:
+          path: cache/devtree.tgz
+          key: ${{ steps.dev.outputs.cache-primary-key }}
+
+      - name: Build test kernel (zImage only, its modules are never used)
+        if: steps.tk.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 -b v3.18.31 https://github.com/gregkh/linux linux && rm -rf linux/.git
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" -e G5_TARGETS=zImage ubuntu:18.04 bash /w/g5/scripts/build_kernel.sh
+          sudo chown -R "$(id -u)" out linux cache
+          bash g5/scripts/check_config.sh g5/kernel/fragment.config out/kernel/config
+          bash g5/scripts/check_config.sh g5/kernel/extra.config out/kernel/config
+          docker run --rm -v "$PWD:/w" ubuntu:18.04 bash /w/ci/pack_testkernel.sh
+          sudo rm -rf linux
+      - uses: actions/cache/save@v4
+        if: steps.tk.outputs.cache-hit != 'true'
+        with:
+          path: cache/testkernel.tgz
+          key: ${{ steps.tk.outputs.cache-primary-key }}
+
+      - name: Build root filesystem
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static binfmt-support debootstrap e2fsprogs
+          bash g5/scripts/build_rootfs.sh > out/rootfs.log 2>&1 || { tail -40 out/rootfs.log; exit 1; }
+          sudo chown "$(id -u)" rootfs-base.tar
+      - uses: actions/cache/save@v4
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        with:
+          path: rootfs-base.tar
+          key: ${{ steps.rootfs.outputs.cache-primary-key }}
+
+      # ---- every run
+      - name: Module, device build with G4 and QEMU builds
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" -e SRC_PATH -e OUT_PATH ubuntu:18.04 bash /w/ci/build_modules.sh 2>&1 | tee out/modules.log
+      - name: Collect
+        if: always()
+        run: sudo chown -R "$(id -u)" out; cat out/device/module/xlite_gro.ko.sha256 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xg-build
+          retention-days: 14
+          path: |
+            out/device
+            out/xlite
+            out/hello
+            out/fake
+            out/kernel/zImage
+            out/kernel/System.map
+            out/kernel/uts_version.txt
+            out/modules.log
+
+  quick:
+    needs: [build, harness]
+    uses: ./.github/workflows/xlite-gro-qemu.yml
+    with:
+      groups: '["smoke"]'
+      big1_mb: '200'
+      big5_mb: '100'
+      image: 1500M
+      limit: '40'
+
+  full:
+    needs: [build, quick]
+    if: needs.build.outputs.groups != '[]'
+    uses: ./.github/workflows/xlite-gro-qemu.yml
+    with:
+      groups: ${{ needs.build.outputs.groups }}
+      big1_mb: '1024'
+      big5_mb: '500'
+      image: 3G
+      limit: '140'

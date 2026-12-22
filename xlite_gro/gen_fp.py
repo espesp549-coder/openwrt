@@ -18,7 +18,8 @@ preempt_count_sub __local_bh_enable_ip kmem_cache_alloc_trace kfree printk ___ra
 param_get_int param_set_int param_get_ulong param_get_charp scnprintf strcmp netif_receive_skb
 msecs_to_jiffies rtnl_is_locked warn_slowpath_fmt _test_and_set_bit
 jiffies_to_msecs dump_stack pskb_expand_head
-local_clock hrtimer_init hrtimer_start hrtimer_cancel""".split()
+local_clock hrtimer_init hrtimer_start hrtimer_cancel
+dev_add_pack dev_remove_pack __alloc_skb put_page __get_page_tail __alloc_pages_nodemask memcpy csum_partial csum_partial_copy_nocheck nf_register_hook nf_unregister_hook""".split()
 STATIC = ["__netif_receive_skb_core", "dev_gro_receive", "tcp4_gro_receive", "ip_rcv"]
 
 def main():

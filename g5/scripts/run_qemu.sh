@@ -13,7 +13,7 @@ qemu-system-arm --version | head -1
 echo "G5 QEMU: MACHINE=${MACHINE:-virt} CPU=${CPU:-cortex-a7}" | tee "$LOG.machine"
 timeout "$TO" qemu-system-arm "${M[@]}" -smp 1 -m 512 -nographic -no-reboot \
   -kernel "$K" -append "$APPEND" \
-  -drive if=none,file="$IMG",format=raw,id=d0 -device virtio-blk-device,drive=d0 </dev/null 2>&1 | tee "$LOG"
+  -drive if=none,file="$IMG",format=raw,id=d0,cache=unsafe -device virtio-blk-device,drive=d0 </dev/null 2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}
 echo "qemu exit code: $rc"
 [ $rc = 124 ] && { echo "FAIL: QEMU timed out after $TO (log kept)"; exit 1; }

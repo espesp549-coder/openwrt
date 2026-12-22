@@ -1,6 +1,5 @@
 name: build-battery-guard-v4
 on:
-  push:
   workflow_dispatch:
 jobs:
   build:

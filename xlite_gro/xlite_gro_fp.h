@@ -53,6 +53,17 @@
 	X(hrtimer_init, 0xc005cc40UL) \
 	X(hrtimer_start, 0xc005d514UL) \
 	X(hrtimer_cancel, 0xc005d1acUL) \
+	X(dev_add_pack, 0xc0646accUL) \
+	X(dev_remove_pack, 0xc06492d8UL) \
+	X(__alloc_skb, 0xc063fd24UL) \
+	X(put_page, 0xc00b209cUL) \
+	X(__get_page_tail, 0xc00b20d4UL) \
+	X(__alloc_pages_nodemask, 0xc00acf24UL) \
+	X(memcpy, 0xc0222940UL) \
+	X(csum_partial, 0xc0221350UL) \
+	X(csum_partial_copy_nocheck, 0xc0221480UL) \
+	X(nf_register_hook, 0xc066ff04UL) \
+	X(nf_unregister_hook, 0xc066ffbcUL) \
 
 #define XG_FP_STATIC(X) \
 	X("ipa3_handle_rx", 0xc05b9760UL) \

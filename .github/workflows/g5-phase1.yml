@@ -1,8 +1,6 @@
 name: G5 phase 1 (QEMU env, vanilla 3.18.31 ARM)
 on:
   workflow_dispatch:
-  push:
-    paths: ['g5/**', '.github/workflows/g5-phase1.yml']
 
 jobs:
   phase1:

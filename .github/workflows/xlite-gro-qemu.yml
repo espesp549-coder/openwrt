@@ -1,0 +1,60 @@
+# Called by xlite-gro-fast.yml: boots the test kernel once per group, groups in parallel.
+name: xlite-gro qemu
+on:
+  workflow_call:
+    inputs:
+      groups: {type: string, required: true}
+      big1_mb: {type: string, required: true}
+      big5_mb: {type: string, required: true}
+      image: {type: string, required: true}
+      limit: {type: string, required: true}
+jobs:
+  qemu:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 160
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.groups) }}
+    env:
+      TIMES: out/times.txt
+      G5_BIG1_MB: ${{ inputs.big1_mb }}
+      G5_BIG5_MB: ${{ inputs.big5_mb }}
+      G5_IMG: ${{ inputs.image }}
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xg-build
+          path: out
+      - name: Runner tools
+        run: |
+          for i in 1 2 3; do sudo apt-get update -qq && break; sleep 20; done
+          for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends qemu-system-arm e2fsprogs && break; sleep 20; done
+      - uses: actions/cache/restore@v4
+        with:
+          path: rootfs-base.tar
+          key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
+          fail-on-cache-miss: true
+      - name: Boot image
+        run: bash g5/scripts/make_image.sh > out/image.log 2>&1 || { tail -30 out/image.log; exit 1; }
+      - name: Boot QEMU
+        run: |
+          export EXTRA_APPEND="g5group=$GROUP"
+          CPU=cortex-a7 bash g5/scripts/run_qemu.sh out/kernel/zImage out/rootfs.ext4 out/serial.log "${{ inputs.limit }}m"
+      - name: Result
+        if: always()
+        run: |
+          mkdir -p out/results
+          [ -f out/rootfs.ext4 ] && debugfs -R "rdump /opt/g5/results out/results" out/rootfs.ext4 || true
+          { echo "### $GROUP"; echo '```'; grep -hE '^(TEST |CTRL |PHASE2)' out/serial.log; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          grep -qF "PHASE2[$GROUP]: PASS" out/serial.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xg-qemu-${{ matrix.group }}
+          path: |
+            out/serial.log
+            out/results
+          if-no-files-found: warn

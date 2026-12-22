@@ -22,6 +22,17 @@ echo "sha256 build 1: $H1"; echo "sha256 build 2: $H2"
 [ "$H1" = "$H2" ] && echo "reproducible: yes" || { echo "G4 FAIL: two builds differ"; exit 5; }
 echo "$H1  xlite_gro.ko" > "$OUT/xlite_gro.ko.sha256"
 FAIL=0
+echo "== r10: layout of the rmnet_data structs, copy in xlite_gro.c against the real header"
+L=/work/xlite_layout; rm -rf "$L"; mkdir -p "$L"
+FIELDS='const unsigned int xg_layout[] __attribute__((used)) = { sizeof(struct rmnet_logical_ep_conf_s), offsetof(struct rmnet_logical_ep_conf_s, refcount), offsetof(struct rmnet_logical_ep_conf_s, rmnet_mode), offsetof(struct rmnet_logical_ep_conf_s, egress_dev), offsetof(struct rmnet_phys_ep_conf_s, muxed_ep), offsetof(struct rmnet_phys_ep_conf_s, ingress_data_format), offsetof(struct rmnet_phys_ep_conf_s, tail_spacing), RMNET_DATA_MAX_LOGICAL_EP, RMNET_EPMODE_VND, RMNET_INGRESS_FIX_ETHERNET, RMNET_INGRESS_FORMAT_MAP, RMNET_INGRESS_FORMAT_DEAGGREGATION, RMNET_INGRESS_FORMAT_DEMUXING, RMNET_INGRESS_FORMAT_MAP_CKSUMV3, RMNET_INGRESS_FORMAT_MAP_CKSUMV4 };'
+INC='#include <linux/module.h>\n#include <linux/netdevice.h>\n#include <linux/skbuff.h>\n#include <linux/time.h>\n#include <linux/spinlock.h>\n'
+{ printf "$INC"; echo '#include <linux/rmnet_data.h>'; echo '#include "rmnet_data_config.h"'; echo "$FIELDS"; echo 'MODULE_LICENSE("GPL");'; } > "$L/layout_real.c"
+{ printf "$INC"; sed -n '/XG_RMNET_BEGIN/,/XG_RMNET_END/p' "$M/xlite_gro.c"; echo "$FIELDS"; echo 'MODULE_LICENSE("GPL");'; } > "$L/layout_copy.c"
+printf 'obj-m := layout_real.o layout_copy.o\nccflags-y := -I%s/net/rmnet_data\n' "$KDIR" > "$L/Kbuild"
+if $MK M=$L modules > "$OUT/layout.log" 2>&1; then
+  for x in real copy; do ${CROSS}objdump -s -j .rodata "$L/layout_$x.o" | sed '1,/^Contents/d' > "$OUT/layout_$x.txt"; done
+  if [ -s "$OUT/layout_real.txt" ] && cmp -s "$OUT/layout_real.txt" "$OUT/layout_copy.txt"; then echo "rmnet layout: same"; else echo "G4 FAIL: rmnet layout differs"; paste "$OUT/layout_real.txt" "$OUT/layout_copy.txt"; FAIL=1; fi
+else grep -E "error|Error" "$OUT/layout.log" | head; echo "G4 FAIL: layout check did not build"; FAIL=1; fi
 echo "== warnings"
 grep -E "warning:" "$OUT/build1.log" > "$OUT/warnings-all.txt" || true
 grep -E "xlite_gro\.c:[0-9]+:[0-9]+: warning:" "$OUT/build1.log" > "$OUT/warnings-module.txt" || true
@@ -40,7 +51,7 @@ ${CROSS}nm -u "$OUT/xlite_gro.ko" | awk '{print $2}' | sort -u > "$OUT/nm-u.txt"
 awk '/^== exported/{f=1;next} f && NF==1{print $1}' "$DEVINFO" | sort -u > "$OUT/device-exports.txt"
 sed -n 's/^\tX(\([A-Za-z0-9_]*\), .*/\1/p' "$M/xlite_gro_fp.h" | sort -u > "$OUT/fp-functions.txt"
 # data objects and compiler-emitted helpers: not callable, so not in the R13 address list
-printf '%s\n' jiffies init_uts_ns init_net kmalloc_caches __stack_chk_guard __stack_chk_fail param_ops_int param_ops_ulong param_ops_charp __this_module __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 | sort -u > "$OUT/data-allow.txt"
+printf '%s\n' jiffies init_uts_ns init_net kmalloc_caches contig_page_data mem_map __pv_phys_pfn_offset __pv_offset __stack_chk_guard __stack_chk_fail param_ops_int param_ops_ulong param_ops_charp __this_module __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 | sort -u > "$OUT/data-allow.txt"
 while read s; do
   e=$(grep -qx "$s" "$OUT/device-exports.txt" && echo exported || echo NOT-EXPORTED)
   if grep -qx "$s" "$OUT/fp-functions.txt"; then c=R13-checked; elif grep -qx "$s" "$OUT/data-allow.txt"; then c=data/compiler; else c=UNLISTED; fi
