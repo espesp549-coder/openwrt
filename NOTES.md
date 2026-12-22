@@ -42,6 +42,11 @@
 - QEMU (base with -mword-relocations): `ref` and `moved` (other addresses, other date) LOAD with sha256-checked downloads; `field` (hard_header_len moved) and `insn` (one constant) are REFUSED, one line. The rest of the variants: see below or qt-*.log.
 - RDMES and 12.05.05: no changed .c file holds a checked function, no changed option is in the module's list (485 names of the test build; repeat with kernels/out/r9/options.txt).
 
+- QEMU, all refused with one line and nothing left: insn, field, missing (napi_gro_receive named: it calls the renamed dev_gro_receive), option (BSD_PROCESS_ACCT), timerstats, other (3.18.48 source with uname -r 3.18.31). r10.2 (head 1464d54801 of xlite-gro-r10, not changed) + check: loads and passes the two downloads on `ref`.
+- Shell check before insmod (kernels/kcheck/mkprecheck.sh): passes on ref, refuses option/timerstats in QEMU. Covers the options behind `struct module`; the config sum of the Image and of devinfo.txt are equal. module.h itself is the same in all sources seen.
+- run 51180117745: device r9 module PASS (122 functions); fields.py: 51 of 63 proven; compiled against 12.05.05.00: module byte for byte the same, 122 functions the same; MR1100-1RDMES-MR1: 122 functions the same, module bytes DIFFERENT (reason to be found; patch also touched include/sound, which the cached tree lacks).
+- Not proven fields: covered by six more functions (ether_setup, register_netdevice, __run_hrtimer, notifier_call_chain, skb_checksum_help, skb_partial_csum_set); packet_type.af_packet_priv/id_match (r10 only): source comparison and options only, dev_queue_xmit_nit has a compiler-made name.
+
 ## Failed / traps
 - The `moved` test found three faults of the check that would have refused EVERY other kernel: tables without text in .rodata hashed as text, the tables of kallsyms.c itself, and the word `_end` (= upper limit). Fixed in xlite_gro_kcheck.h. Table words now: first two words, addresses masked.
 - run 51179101590: module PASS (check of the old revision), but fields-*.md ("NOT PROVEN" everywhere) and `trees` were INVALID: nothing compiled, make wanted to read Kconfig files that the cached tree lacks. Fixed in dev/run.sh, fields.py now stops if nothing compiled.
@@ -54,7 +59,7 @@
 - First vanilla kernel had no IKCONFIG (config came from /dev/stdin); fixed in .config, rebuild was running when this was written.
 
 ## Not proven yet
-- No device module with the check yet, no struct field proof. QEMU: missing, option, timerstats, 3.18.48 (refuse) not seen yet.
+- Never seen: a real binary of any other firmware.
 - RDMES: the config sum may refuse it (PPP etc.), to be looked at.
 
 ## Open steps
@@ -65,7 +70,7 @@
 5. If warn_slowpath line numbers differ between trees: decide then, do not loosen the check without proof.
 6. Panel list: file, sha256, uname -r / -v, yes/no for unknown kernels, parameters unchanged.
 7. Move to r10.2 when the other session is finished.
-8. Task 3: measure at 130 Mbit/s with rmem_max=163840, with and without the patch, and varying rate (median of 3); update sha256 in HANDOFF.md and UI-GUIDE.md; push `xray-next-fix`.
+8. Task 3 (branch worktree $S/x, not pushed; bench script $S/b130.sh, log $S/b130.log; server = stock core built from proxy.golang.org, pingsrv.py as target): measure at 130 Mbit/s with rmem_max=163840, with and without the patch, and varying rate (median of 3); update sha256 in HANDOFF.md and UI-GUIDE.md; push `xray-next-fix`.
 9. Draft PRs for my two branches (base main), watch them. Send the owner each task when finished.
 
 ## Commands

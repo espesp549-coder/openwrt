@@ -124,3 +124,10 @@ memset
 simple_strtoul
 strlen
 __memzero
+page_address
+ether_setup
+register_netdevice
+__run_hrtimer
+notifier_call_chain
+skb_checksum_help
+skb_partial_csum_set
