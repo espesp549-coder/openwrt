@@ -62,7 +62,7 @@ int main(int c, char **v)
 		for (l = strtok_r(b, "\n", &s); l; l = strtok_r(NULL, "\n", &s)) {
 			u16 pv[64]; int k = 0; char *q, *t, *nm = strtok_r(l, " ", &t); while ((q = strtok_r(NULL, " ", &t))) pv[k++] = atoi(q); pv[k] = 0xffff;
 			printf("F %s %016llx\n", nm, (unsigned long long)xg_kc_func(nm, pv)); }
-		b = rd(v[6], &n); for (l = strtok_r(b, "\n", &s); l; l = strtok_r(NULL, "\n", &s)) { u64 h = KC_INIT; for (char *q = l; *q; q++) h = KC_MIX(h, (u8)*q); printf("O %u\n", xg_kc_h16(h)); }
+		b = rd(v[6], &n); for (l = strtok_r(b, "\n", &s); l; l = strtok_r(NULL, "\n", &s)) { u64 h = KC_INIT; for (char *q = l; *q; q++) h = KC_MIX(h, (u8)*q); printf("O %u\n", xg_kc_h32(h)); }
 		return 0;
 	}
 	if (!strcmp(v[1], "sum")) { long l; char *b = rd(v[4], &l); struct xg_kc_line s = { KC_INIT, KC_INIT }; xg_kc_cfg(&s, (u8 *)b, l); printf("%016llx\n", (unsigned long long)s.sum); return 0; }

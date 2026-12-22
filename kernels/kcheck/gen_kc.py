@@ -47,9 +47,9 @@ static const u32 xg_kc_hash[{len(F)}][2] __initconst = {{
 /* patched at boot: function, positions, 0xffff */
 static const u16 xg_kc_pv[] __initconst = {{ {"".join("%d, %s, 0xffff, " % (i, ", ".join(map(str, k))) for i, k in pvf.items())}0xfffe }};
 static const u16 xg_kc_nopv __initconst = 0xffff;
-/* {len(opt)} options, names hashed to 16 bits */
-static const u16 xg_kc_opt[] __initconst = {{
-{q([str(x) + "," for x in opts], 14).replace(" " + chr(92), "")}
+/* {len(opt)} options, names hashed to 32 bits */
+static const u32 xg_kc_opt[] __initconst = {{
+{q(["0x%x," % x for x in opts], 8).replace(" " + chr(92), "")}
 }};
 '''
 def host(name, tab):

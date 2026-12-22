@@ -60,7 +60,6 @@ csum_partial
 csum_partial_copy_nocheck
 nf_register_hook
 nf_unregister_hook
-ipa3_handle_rx
 __netif_receive_skb_core
 dev_gro_receive
 tcp4_gro_receive
@@ -106,11 +105,6 @@ splice_to_pipe
 skb_splice_bits
 __skb_splice_bits
 dev_hard_start_xmit
-ipa3_wq_rx_common
-ipa3_rx_common
-ipa3_lan_rx_pyld_hdlr
-ipa3_wan_rx_pyld_hdlr
-apps_ipa_packet_receive_notify
 hrtimer_interrupt
 run_timer_softirq
 kallsyms_on_each_symbol
@@ -129,3 +123,4 @@ memcmp
 memset
 simple_strtoul
 strlen
+__memzero

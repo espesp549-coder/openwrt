@@ -127,10 +127,10 @@ static int __init xg_kc_range(void)
 	return xg_kc_lo && xg_kc_hi > xg_kc_lo && xg_kc_ro && xg_kc_roend > xg_kc_ro;
 }
 
-/* Sum over the options that matter: "CONFIG_X=v" lines whose name is in xg_kc_opt (16-bit hashes: a few others get in too). */
-static u16 __init xg_kc_h16(u64 h)
+/* Sum over the options that matter: "CONFIG_X=v" lines whose name is in xg_kc_opt (as 32-bit hashes). */
+static u32 __init xg_kc_h32(u64 h)
 {
-	return (u16)(h ^ (h >> 16) ^ (h >> 32) ^ (h >> 48));
+	return (u32)(h ^ (h >> 32));
 }
 
 struct xg_kc_line {
@@ -143,7 +143,7 @@ static void __init xg_kc_cfg(struct xg_kc_line *l, const u8 *b, unsigned int n)
 	for (; n--; b++) {
 		if (*b == '\n') {
 			if (l->state == 1) {
-				u16 k = xg_kc_h16(l->name);
+				u32 k = xg_kc_h32(l->name);
 				unsigned int lo = 0, hi = ARRAY_SIZE(xg_kc_opt);
 
 				while (lo < hi) {

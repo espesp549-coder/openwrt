@@ -42,3 +42,15 @@ jobs:
       - { uses: actions/cache/restore@v4, with: { path: cache/fulltree.tgz, key: "kc-tree-1", fail-on-cache-miss: true } }
       - run: mkdir -p res; bash kernels/dev/run.sh fields ${{ matrix.p }}/2 /w/res/fields-${{ matrix.p }}.md
       - run: bash kernels/dev/commit.sh res kernels/out
+  trees:
+    needs: [module, fields]
+    if: ${{ !cancelled() && needs.module.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: xlite-gro-kernels }
+      - { uses: actions/cache/restore@v4, with: { path: tc, key: "kc-tc-1", fail-on-cache-miss: true } }
+      - { uses: actions/cache/restore@v4, with: { path: cache/fulltree.tgz, key: "kc-tree-1", fail-on-cache-miss: true } }
+      - run: mkdir -p res; bash kernels/dev/run.sh trees /w/res/trees.md
+      - run: bash kernels/dev/commit.sh res kernels/out
