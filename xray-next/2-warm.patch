@@ -1,0 +1,1049 @@
+diff --git a/common/zsplice/copy_test.go b/common/zsplice/copy_test.go
+new file mode 100644
+index 0000000..85dda30
+--- /dev/null
++++ b/common/zsplice/copy_test.go
+@@ -0,0 +1,77 @@
++package zsplice
++
++import (
++	"bytes"
++	"crypto/rand"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func pair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	a, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := l.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { a.Close(); b.Close() })
++	return a.(*net.TCPConn), b.(*net.TCPConn)
++}
++
++// A fast stream (batched), pauses, single bytes and a fast stream again must
++// arrive complete, in order, and without waiting for more data.
++func TestCopy(t *testing.T) {
++	in, src := pair(t)
++	dst, out := pair(t)
++	big := make([]byte, 64<<20)
++	rand.Read(big)
++	done := make(chan error, 1)
++	var counted int64
++	go func() {
++		err := Copy(Down, src, dst, func(n int64) { counted += n })
++		dst.CloseWrite()
++		done <- err
++	}()
++	got := make([]byte, len(big))
++	send := func(b []byte, limit time.Duration) {
++		t.Helper()
++		go in.Write(b)
++		out.SetReadDeadline(time.Now().Add(limit))
++		if _, err := io.ReadFull(out, got[:len(b)]); err != nil {
++			t.Fatal(len(b), err)
++		}
++		if !bytes.Equal(got[:len(b)], b) {
++			t.Fatal("corrupt")
++		}
++	}
++	total := 0
++	for range 2 {
++		send(big, 20*time.Second)
++		total += len(big)
++		for i := range 20 {
++			send(big[i:i+1+i*50], 200*time.Millisecond)
++			total += 1 + i*50
++			time.Sleep(3 * time.Millisecond)
++		}
++	}
++	in.CloseWrite()
++	if n, _ := io.Copy(io.Discard, out); n != 0 {
++		t.Fatal(n, "extra bytes")
++	}
++	if err := <-done; err != nil {
++		t.Fatal(err)
++	}
++	if counted != int64(total) {
++		t.Fatalf("counted %d of %d", counted, total)
++	}
++	t.Log(Line())
++}
+diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
+index 77be4c2..34164a2 100644
+--- a/proxy/vless/outbound/outbound.go
++++ b/proxy/vless/outbound/outbound.go
+@@ -44,6 +44,13 @@ type Handler struct {
+ 	serverPicker  protocol.ServerPicker
+ 	policyManager policy.Manager
+ 	cone          bool
++	warm          warmPool
++}
++
++// Close implements common.Closable.
++func (h *Handler) Close() error {
++	h.warm.close()
++	return nil
+ }
+ 
+ // New creates a new VLess outbound handler.
+@@ -85,7 +92,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 			return retry.Stop(err) // the client has gone: dialing again only burns CPU
+ 		}
+ 		var err error
+-		conn, err = dialer.Dial(ctx, rec.Destination())
++		conn, err = h.warm.dial(ctx, dialer, rec.Destination())
+ 		if err != nil {
+ 			if ctx.Err() != nil {
+ 				return retry.Stop(err)
+diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
+new file mode 100644
+index 0000000..d2b81e1
+--- /dev/null
++++ b/proxy/vless/outbound/warm.go
+@@ -0,0 +1,421 @@
++package outbound
++
++import (
++	"context"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/platform"
++	"github.com/xtls/xray-core/common/session"
++	httpheader "github.com/xtls/xray-core/transport/internet/headers/http"
++	"github.com/xtls/xray-core/transport/internet/httpupgrade"
++
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++// A web page opens many connections in a burst, and each of them would first
++// wait for its own TCP (and TLS, and 101) round trips to the server. warmPool
++// dials a few ahead while a burst is going on, so the next connection starts
++// with its request at once.
++//
++//   - Nothing runs while the router is quiet: spares are only opened by a dial,
++//     never replaced when they expire, and a pattern of lonely connections
++//     (keep-alive pings of a phone) stops them too.
++//   - A server drops a connection that sends no VLESS header for 4 s (Xray's
++//     default), so a spare is used within ttl of the START of its dial. If the
++//     server turns out to be less patient, ttl shrinks.
++//   - A dial that takes much longer than usual (a lost SYN waits 1 s) is raced by
++//     a second one. The loser stays in the pool.
++//
++// XRAY_PREWARM=<most spares> (0 = off), XRAY_PREWARM_TTL_MS, XRAY_HEDGE_MS
++// (0 = off).
++var (
++	warmMax  = warmEnv("xray.prewarm", 4, 0, 16)
++	warmTTL  = time.Duration(warmEnv("xray.prewarm.ttl.ms", 2500, 200, 60000)) * time.Millisecond
++	hedgeMax = time.Duration(warmEnv("xray.hedge.ms", 900, 0, 10000)) * time.Millisecond
++)
++
++// warmEnv reads a number; outside [lo, hi] or not a number means def.
++func warmEnv(name string, def, lo, hi int) int {
++	n, err := strconv.Atoi(platform.NewEnvFlag(name).GetValue(func() string { return "" }))
++	if err != nil || n < lo || n > hi {
++		return def
++	}
++	return n
++}
++
++const (
++	warmBurstGap  = 3 * time.Second // a pause this long ends a burst
++	warmWindow    = time.Second     // spares follow the dials of the last second
++	warmLonely    = 2               // this many wasted bursts in a row: wait for a second dial
++	warmMinTTL    = 500 * time.Millisecond
++	warmStrikes   = 5
++	warmSealed    = 1 // most spares with TLS or REALITY: a wasted handshake costs real CPU time
++	warmDialLimit = 16 * time.Second
++	hedgeMin      = 250 * time.Millisecond
++)
++
++// warmConn is one dial, finished or not. conn, err and took are set before done
++// is closed.
++type warmConn struct {
++	start time.Time
++	took  time.Duration
++	done  chan struct{}
++	conn  stat.Connection
++	tcp   *net.TCPConn // to look at its state; nil: cannot be kept
++	err   error
++}
++
++func (c *warmConn) ready() bool {
++	select {
++	case <-c.done:
++		return true
++	default:
++		return false
++	}
++}
++
++func (c *warmConn) discard() {
++	go func() {
++		<-c.done
++		if c.err == nil {
++			c.conn.Close()
++		}
++	}()
++}
++
++type warmPool struct {
++	mu       sync.Mutex
++	idle     []*warmConn // oldest first
++	dest     net.Destination
++	ttl      time.Duration // 0: not set yet
++	usual    time.Duration // smoothed dial time
++	last     time.Time     // last request
++	win      time.Time     // start of the current window
++	cur      int           // requests in it
++	prev     int           // requests in the one before
++	burst    int           // requests in this burst
++	hits     int           // spares used in this burst
++	lonely   int
++	strikes  int  // spares lost although ttl is as short as it gets
++	sealed   bool // TLS or REALITY
++	disabled bool
++	timer    *time.Timer
++}
++
++// dial returns a connection to dest that nobody has written to.
++func (p *warmPool) dial(ctx context.Context, dialer internet.Dialer, dest net.Destination) (stat.Connection, error) {
++	outbounds := session.OutboundsFromContext(ctx)
++	if warmMax == 0 || len(outbounds) != 1 || dest.Network != net.Network_TCP {
++		return dialer.Dial(ctx, dest)
++	}
++	ob := outbounds[0]
++
++	p.mu.Lock()
++	if p.disabled {
++		p.mu.Unlock()
++		return dialer.Dial(ctx, dest)
++	}
++	if p.ttl == 0 {
++		p.ttl, p.dest = warmTTL, dest
++	}
++	if p.dest != dest { // several servers: keep it simple
++		p.disableLocked()
++		p.mu.Unlock()
++		return dialer.Dial(ctx, dest)
++	}
++	now := time.Now()
++	p.noteLocked(now)
++	c, spare := p.takeLocked(now), true
++	if c == nil {
++		c, spare = p.startLocked(ctx, dialer, ob, now), false
++	} else {
++		p.hits++
++		p.lonely = 0
++	}
++	for n := p.wantLocked() - len(p.idle); n > 0; n-- {
++		p.idle = append(p.idle, p.startLocked(ctx, dialer, ob, now))
++	}
++	p.armLocked()
++	hedge := p.hedgeLocked()
++	p.mu.Unlock()
++
++	c, err := p.wait(ctx, dialer, ob, c, spare, hedge)
++	if err != nil {
++		return nil, err
++	}
++	ob.Conn = c.conn
++	return c.conn, nil
++}
++
++// wait returns c once it is connected, or a second dial if that one is faster.
++func (p *warmPool) wait(ctx context.Context, dialer internet.Dialer, ob *session.Outbound, c *warmConn, spare bool, hedge time.Duration) (*warmConn, error) {
++	if c.ready() && c.err == nil {
++		return c, nil
++	}
++	var fire <-chan time.Time
++	if hedge > 0 {
++		t := time.NewTimer(time.Until(c.start.Add(hedge)))
++		defer t.Stop()
++		fire = t.C
++	}
++	again := func() *warmConn {
++		p.mu.Lock()
++		defer p.mu.Unlock()
++		return p.startLocked(ctx, dialer, ob, time.Now())
++	}
++	var other *warmConn
++	otherDone := func() chan struct{} {
++		if other == nil {
++			return nil
++		}
++		return other.done
++	}
++	for {
++		select {
++		case <-c.done:
++		case <-otherDone():
++			c, other = other, c
++		case <-fire:
++			fire = nil
++			other = again()
++			continue
++		case <-ctx.Done():
++			p.keep(c)
++			p.keep(other)
++			return nil, ctx.Err()
++		}
++		if c.err == nil {
++			p.keep(other)
++			return c, nil
++		}
++		switch {
++		case other != nil:
++			c, other = other, nil
++		case spare: // it failed before this request came: that says nothing about now
++			c, spare = again(), false
++		default:
++			return nil, c.err
++		}
++	}
++}
++
++// noteLocked keeps the request rate up to date.
++func (p *warmPool) noteLocked(now time.Time) {
++	if now.Sub(p.last) > warmBurstGap {
++		if p.burst == 1 && p.hits == 0 {
++			p.lonely++
++		} else if p.burst > 1 {
++			p.lonely = 0
++		}
++		p.burst, p.hits, p.cur, p.prev, p.win = 0, 0, 0, 0, now
++	}
++	switch el := now.Sub(p.win); {
++	case el >= 2*warmWindow:
++		p.win, p.prev, p.cur = now, 0, 0
++	case el >= warmWindow:
++		p.win, p.prev, p.cur = now, p.cur, 0
++	}
++	p.last = now
++	p.burst++
++	p.cur++
++}
++
++// wantLocked is how many spares the present rate deserves.
++func (p *warmPool) wantLocked() int {
++	if p.disabled || p.burst == 1 && p.lonely >= warmLonely {
++		return 0
++	}
++	most := warmMax
++	if p.sealed || p.usual == 0 {
++		most = min(most, warmSealed)
++	}
++	return min(max(p.cur, p.prev), most)
++}
++
++func (p *warmPool) hedgeLocked() time.Duration {
++	if hedgeMax == 0 || p.disabled {
++		return 0
++	}
++	if p.usual == 0 {
++		return hedgeMax
++	}
++	return min(max(3*p.usual, hedgeMin), hedgeMax)
++}
++
++// startLocked dials in the background, on behalf of nobody in particular.
++func (p *warmPool) startLocked(ctx context.Context, dialer internet.Dialer, ob *session.Outbound, now time.Time) *warmConn {
++	c := &warmConn{start: now, done: make(chan struct{})}
++	own := &session.Outbound{Target: ob.Target, Tag: ob.Tag, Name: ob.Name}
++	ctx = session.ContextWithOutbounds(context.WithoutCancel(ctx), []*session.Outbound{own})
++	go func() {
++		ctx, cancel := context.WithTimeout(ctx, warmDialLimit)
++		defer cancel()
++		var sealed bool
++		c.conn, c.err = dialer.Dial(ctx, p.dest)
++		c.took = time.Since(c.start)
++		if c.err == nil {
++			c.tcp, sealed = rawTCP(c.conn)
++		}
++		p.mu.Lock()
++		if c.err == nil {
++			p.sealed = sealed
++			if p.usual == 0 {
++				p.usual = c.took
++			} else {
++				p.usual += (c.took - p.usual) / 8
++			}
++			// a source address that depends on the device, or a connection whose
++			// state cannot be seen: such a one must not be kept for others
++			if own.Gateway != nil || c.tcp == nil {
++				p.disableLocked()
++			}
++		}
++		p.mu.Unlock()
++		close(c.done)
++	}()
++	return c
++}
++
++// takeLocked picks the oldest spare that is connected, or else the dial that has
++// been under way the longest.
++func (p *warmPool) takeLocked(now time.Time) *warmConn {
++	p.sweepLocked(now)
++	pick := -1
++	for i, c := range p.idle {
++		if c.ready() {
++			pick = i
++			break
++		}
++		if pick < 0 {
++			pick = i
++		}
++	}
++	if pick < 0 {
++		return nil
++	}
++	c := p.idle[pick]
++	p.idle = append(p.idle[:pick], p.idle[pick+1:]...)
++	return c
++}
++
++// sweepLocked drops spares that are too old, failed or closed by the server.
++func (p *warmPool) sweepLocked(now time.Time) {
++	kept := p.idle[:0]
++	for _, c := range p.idle {
++		age := now.Sub(c.start)
++		if c.ready() {
++			if c.err != nil {
++				continue
++			}
++			if !established(c.tcp) {
++				// the server (or a CDN) is less patient than ttl; one that will not
++				// even wait warmMinTTL, again and again, is not worth it
++				if less := age * 3 / 4; less < p.ttl {
++					p.ttl = max(less, warmMinTTL)
++				}
++				if p.ttl == warmMinTTL {
++					if p.strikes++; p.strikes >= warmStrikes {
++						p.disabled = true
++					}
++				}
++				c.conn.Close()
++				continue
++			}
++		}
++		if age >= p.ttl {
++			c.discard()
++			continue
++		}
++		kept = append(kept, c)
++	}
++	clear(p.idle[len(kept):])
++	p.idle = kept
++	if p.disabled {
++		p.disableLocked()
++	}
++}
++
++// armLocked wakes up once, when the oldest spare is due.
++func (p *warmPool) armLocked() {
++	if len(p.idle) == 0 {
++		return
++	}
++	d := max(time.Until(p.idle[0].start.Add(p.ttl)), time.Millisecond)
++	if p.timer == nil {
++		p.timer = time.AfterFunc(d, func() {
++			p.mu.Lock()
++			defer p.mu.Unlock()
++			p.sweepLocked(time.Now())
++			p.armLocked()
++		})
++		return
++	}
++	p.timer.Reset(d)
++}
++
++// keep puts a dial nobody waits for any more into the pool.
++func (p *warmPool) keep(c *warmConn) {
++	if c == nil {
++		return
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if p.disabled || len(p.idle) >= warmMax || time.Since(c.start) >= p.ttl {
++		c.discard()
++		return
++	}
++	i := len(p.idle)
++	for i > 0 && p.idle[i-1].start.After(c.start) {
++		i--
++	}
++	p.idle = append(p.idle, nil)
++	copy(p.idle[i+1:], p.idle[i:])
++	p.idle[i] = c
++	p.armLocked()
++}
++
++func (p *warmPool) disableLocked() {
++	p.disabled = true
++	for _, c := range p.idle {
++		c.discard()
++	}
++	p.idle = nil
++	if p.timer != nil {
++		p.timer.Stop()
++	}
++}
++
++func (p *warmPool) close() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.disableLocked()
++}
++
++// rawTCP finds the socket under the transport's layers, nil if there is none,
++// and tells whether one of them encrypts.
++func rawTCP(conn net.Conn) (tcp *net.TCPConn, sealed bool) {
++	for range 8 {
++		switch c := conn.(type) {
++		case *net.TCPConn:
++			return c, sealed
++		case *stat.CounterConnection:
++			conn = c.Connection
++		case *httpheader.Conn:
++			conn = c.Conn
++		case *httpupgrade.ConnRF:
++			conn = c.Conn
++		case interface{ NetConn() net.Conn }:
++			if _, ok := conn.(interface{ Handshake() error }); ok {
++				sealed = true
++			}
++			conn = c.NetConn()
++		default:
++			return nil, sealed
++		}
++	}
++	return nil, sealed
++}
+diff --git a/proxy/vless/outbound/warm_linux.go b/proxy/vless/outbound/warm_linux.go
+new file mode 100644
+index 0000000..667a13d
+--- /dev/null
++++ b/proxy/vless/outbound/warm_linux.go
+@@ -0,0 +1,21 @@
++package outbound
++
++import (
++	"net"
++
++	"golang.org/x/sys/unix"
++)
++
++// established reports whether neither side has closed the connection.
++func established(c *net.TCPConn) bool {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return false
++	}
++	ok := false
++	rc.Control(func(fd uintptr) {
++		info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
++		ok = err == nil && info.State == 1 // TCP_ESTABLISHED
++	})
++	return ok
++}
+diff --git a/proxy/vless/outbound/warm_other.go b/proxy/vless/outbound/warm_other.go
+new file mode 100644
+index 0000000..ac11218
+--- /dev/null
++++ b/proxy/vless/outbound/warm_other.go
+@@ -0,0 +1,7 @@
++//go:build !linux
++
++package outbound
++
++import "net"
++
++func established(*net.TCPConn) bool { return true }
+diff --git a/proxy/vless/outbound/warm_test.go b/proxy/vless/outbound/warm_test.go
+new file mode 100644
+index 0000000..3095822
+--- /dev/null
++++ b/proxy/vless/outbound/warm_test.go
+@@ -0,0 +1,265 @@
++package outbound
++
++import (
++	"context"
++	"errors"
++	"io"
++	gonet "net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++// fakeDialer connects to a local server after a delay chosen by the test.
++type fakeDialer struct {
++	internet.Dialer
++	addr  string
++	dials atomic.Int32
++	delay func(n int32) (time.Duration, error)
++}
++
++func (d *fakeDialer) Dial(ctx context.Context, _ net.Destination) (stat.Connection, error) {
++	wait, fail := d.delay(d.dials.Add(1))
++	select {
++	case <-time.After(wait):
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++	if fail != nil {
++		return nil, fail
++	}
++	return gonet.Dial("tcp", d.addr)
++}
++
++type server struct {
++	gonet.Listener
++	open atomic.Int32
++}
++
++// newServer drops a silent connection after patience.
++func newServer(t *testing.T, patience time.Duration) *server {
++	l, err := gonet.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	s := &server{Listener: l}
++	t.Cleanup(func() { l.Close() })
++	go func() {
++		for {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			s.open.Add(1)
++			go func() {
++				c.SetReadDeadline(time.Now().Add(patience))
++				io.Copy(io.Discard, c)
++				c.Close()
++				s.open.Add(-1)
++			}()
++		}
++	}()
++	return s
++}
++
++func setup(t *testing.T, patience, delay time.Duration) (*warmPool, *fakeDialer, *server, func(context.Context) (stat.Connection, error)) {
++	s := newServer(t, patience)
++	d := &fakeDialer{addr: s.Addr().String(), delay: func(int32) (time.Duration, error) { return delay, nil }}
++	p := &warmPool{}
++	t.Cleanup(p.close)
++	dest := net.TCPDestination(net.LocalHostIP, 1)
++	return p, d, s, func(ctx context.Context) (stat.Connection, error) {
++		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
++		return p.dial(ctx, d, dest)
++	}
++}
++
++func eventually(t *testing.T, what string, ok func() bool) {
++	t.Helper()
++	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
++		if time.Now().After(end) {
++			t.Fatal("never happened: ", what)
++		}
++	}
++}
++
++func TestWarmBurstThenIdle(t *testing.T) {
++	t.Parallel()
++	p, d, s, dial := setup(t, time.Minute, 100*time.Millisecond)
++	fast := 0
++	seen := map[stat.Connection]bool{}
++	for range 10 {
++		start := time.Now()
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		if seen[c] {
++			t.Fatal("one connection was given out twice")
++		}
++		seen[c] = true
++		if time.Since(start) < 50*time.Millisecond {
++			fast++
++		}
++		time.Sleep(120 * time.Millisecond)
++	}
++	if fast < 8 {
++		t.Errorf("only %d of 10 were ready", fast)
++	}
++	eventually(t, "spares closed", func() bool { return int(s.open.Load()) == len(seen) })
++	n := d.dials.Load()
++	if int(n) > len(seen)+warmMax {
++		t.Errorf("%d dials for %d connections", n, len(seen))
++	}
++	time.Sleep(warmTTL)
++	if d.dials.Load() != n {
++		t.Error("dialed while idle")
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if len(p.idle) != 0 || p.disabled {
++		t.Error("state", len(p.idle), p.disabled)
++	}
++	for c := range seen {
++		c.Close()
++	}
++}
++
++func TestWarmLonely(t *testing.T) {
++	t.Parallel()
++	p, d, _, dial := setup(t, time.Minute, 0)
++	for range 6 {
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		c.Close()
++		time.Sleep(100 * time.Millisecond)
++		p.mu.Lock() // let time pass
++		p.last = p.last.Add(-time.Minute)
++		p.win = p.win.Add(-time.Minute)
++		for _, w := range p.idle {
++			<-w.done
++			w.start = w.start.Add(-time.Minute)
++		}
++		p.mu.Unlock()
++	}
++	if n := d.dials.Load(); n > 6+warmLonely+1 {
++		t.Errorf("%d dials for 6 lonely connections", n)
++	}
++}
++
++func TestWarmImpatientServer(t *testing.T) {
++	t.Parallel()
++	p, d, _, dial := setup(t, 300*time.Millisecond, 0)
++	for range 30 {
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !established(c.(*net.TCPConn)) {
++			t.Fatal("got a dead connection")
++		}
++		c.Close()
++		time.Sleep(400 * time.Millisecond)
++		if p.mu.Lock(); p.disabled {
++			p.mu.Unlock()
++			break
++		}
++		p.mu.Unlock()
++	}
++	p.mu.Lock()
++	off := p.disabled
++	p.mu.Unlock()
++	if !off {
++		t.Error("spares still opened for a server that never keeps them")
++	}
++	n := d.dials.Load()
++	c, err := dial(context.Background())
++	if err != nil || d.dials.Load() != n+1 {
++		t.Fatal("ordinary dialing", err)
++	}
++	c.Close()
++}
++
++func TestHedge(t *testing.T) {
++	t.Parallel()
++	_, d, _, dial := setup(t, time.Minute, 0)
++	d.delay = func(n int32) (time.Duration, error) {
++		if n == 1 || n == 2 { // the request and its spare are stuck
++			return 3 * time.Second, nil
++		}
++		return 20 * time.Millisecond, nil
++	}
++	start := time.Now()
++	c, err := dial(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.Close()
++	if el := time.Since(start); el > hedgeMax+300*time.Millisecond {
++		t.Errorf("took %v", el)
++	}
++}
++
++func TestWarmErrorAndCancel(t *testing.T) {
++	t.Parallel()
++	p, d, s, dial := setup(t, time.Minute, 0)
++	boom := errors.New("boom")
++	var fail atomic.Bool
++	fail.Store(true)
++	d.delay = func(int32) (time.Duration, error) {
++		if fail.Load() {
++			return 0, boom
++		}
++		return 200 * time.Millisecond, nil
++	}
++	for range 5 {
++		if _, err := dial(context.Background()); !errors.Is(err, boom) {
++			t.Fatal(err)
++		}
++	}
++	fail.Store(false)
++	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
++	defer cancel()
++	start := time.Now()
++	if _, err := dial(ctx); err == nil || time.Since(start) > 150*time.Millisecond {
++		t.Error("cancel ignored", err, time.Since(start))
++	}
++	time.Sleep(300 * time.Millisecond)
++	p.close()
++	eventually(t, "all closed", func() bool { return s.open.Load() == 0 })
++}
++
++func TestWarmConcurrent(t *testing.T) {
++	t.Parallel()
++	p, _, s, dial := setup(t, time.Minute, 5*time.Millisecond)
++	var seen sync.Map
++	var wg sync.WaitGroup
++	for range 20 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for range 50 {
++				c, err := dial(context.Background())
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				if _, dup := seen.LoadOrStore(c, true); dup {
++					t.Error("given out twice")
++				}
++				c.Close()
++			}
++		}()
++	}
++	wg.Wait()
++	p.close()
++	eventually(t, "all closed", func() bool { return s.open.Load() == 0 })
++}
+diff --git a/transport/internet/ipcache.go b/transport/internet/ipcache.go
+new file mode 100644
+index 0000000..e576538
+--- /dev/null
++++ b/transport/internet/ipcache.go
+@@ -0,0 +1,96 @@
++package internet
++
++import (
++	"context"
++	gonet "net"
++	"sync"
++	"time"
++)
++
++// ipCache remembers the IPv4 address of the few names the system dialer
++// connects to (the proxy server). Without it every new connection starts with
++// a DNS question over the mobile network. Names without IPv4 are left alone.
++type ipCache struct {
++	ask4 func(ctx context.Context, name string) ([]gonet.IP, error)
++	mu   sync.Mutex
++	m    map[string]*ipEntry
++}
++
++type ipEntry struct {
++	ips    []string
++	next   int
++	at     time.Time
++	asking bool
++}
++
++const (
++	ipFresh   = time.Minute      // older: used once more while a new answer is fetched
++	ipStale   = 10 * time.Minute // older: not used
++	ipEntries = 64
++)
++
++var serverIPs = &ipCache{m: map[string]*ipEntry{}, ask4: func(ctx context.Context, name string) ([]gonet.IP, error) {
++	return gonet.DefaultResolver.LookupIP(ctx, "ip4", name)
++}}
++
++// lookup never waits: an unknown name returns "" and is asked for in the
++// background, so the first connection goes the ordinary way.
++func (c *ipCache) lookup(name string) string {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	e := c.m[name]
++	if e == nil {
++		if len(c.m) >= ipEntries {
++			clear(c.m)
++		}
++		e = &ipEntry{}
++		c.m[name] = e
++	}
++	age := time.Since(e.at)
++	if (len(e.ips) == 0 || age > ipFresh) && !e.asking {
++		e.asking = true
++		go c.ask(name, e)
++	}
++	if len(e.ips) == 0 || age > ipStale {
++		return ""
++	}
++	return e.ips[e.next%len(e.ips)]
++}
++
++func (c *ipCache) ask(name string, e *ipEntry) {
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	ips, err := c.ask4(ctx, name)
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	e.asking = false
++	if err != nil || len(ips) == 0 {
++		return
++	}
++	fresh := make([]string, len(ips))
++	for i, ip := range ips {
++		fresh[i] = ip.String()
++	}
++	// keep using the same address while the name still has it
++	if len(e.ips) > 0 {
++		cur := e.ips[e.next%len(e.ips)]
++		for i, ip := range fresh {
++			if ip == cur {
++				fresh[0], fresh[i] = fresh[i], fresh[0]
++				break
++			}
++		}
++	}
++	e.ips, e.next, e.at = fresh, 0, time.Now()
++}
++
++// forget is called when ip did not answer.
++func (c *ipCache) forget(name, ip string) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if e := c.m[name]; e != nil && len(e.ips) > 0 && e.ips[e.next%len(e.ips)] == ip {
++		if e.next++; e.next >= len(e.ips) {
++			e.ips, e.next = nil, 0
++		}
++	}
++}
+diff --git a/transport/internet/ipcache_test.go b/transport/internet/ipcache_test.go
+new file mode 100644
+index 0000000..c8fa255
+--- /dev/null
++++ b/transport/internet/ipcache_test.go
+@@ -0,0 +1,59 @@
++package internet
++
++import (
++	"context"
++	"errors"
++	gonet "net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestIPCache(t *testing.T) {
++	var asked atomic.Int32
++	var answer atomic.Value
++	answer.Store([]gonet.IP{gonet.IPv4(1, 1, 1, 1), gonet.IPv4(2, 2, 2, 2)})
++	ask := func(context.Context, string) ([]gonet.IP, error) {
++		asked.Add(1)
++		if a := answer.Load().([]gonet.IP); len(a) > 0 {
++			return a, nil
++		}
++		return nil, errors.New("no answer")
++	}
++	c := &ipCache{m: map[string]*ipEntry{}, ask4: ask}
++	want := func(ip string) {
++		t.Helper()
++		if got := c.lookup("a"); got != ip {
++			t.Fatalf("got %q, want %q", got, ip)
++		}
++		time.Sleep(20 * time.Millisecond) // background answer
++	}
++	older := func(d time.Duration) {
++		c.mu.Lock()
++		c.m["a"].at = c.m["a"].at.Add(-d)
++		c.mu.Unlock()
++	}
++	want("")
++	want("1.1.1.1")
++	want("1.1.1.1")
++	if asked.Load() != 1 {
++		t.Fatal("asked", asked.Load())
++	}
++	c.forget("a", "1.1.1.1")
++	want("2.2.2.2")
++	older(2 * time.Minute) // stale: used, refreshed, and the working address stays
++	want("2.2.2.2")
++	want("2.2.2.2")
++	if asked.Load() != 2 {
++		t.Fatal("asked", asked.Load())
++	}
++	c.forget("a", "2.2.2.2")
++	c.forget("a", "1.1.1.1")
++	want("") // none left: ordinary way
++	want("1.1.1.1")
++	answer.Store([]gonet.IP{})
++	older(2 * time.Minute)
++	want("1.1.1.1") // DNS is down: go on with what worked
++	older(20 * time.Minute)
++	want("")
++}
+diff --git a/transport/internet/system_dialer.go b/transport/internet/system_dialer.go
+index ceb6ebc..c6269dd 100644
+--- a/transport/internet/system_dialer.go
++++ b/transport/internet/system_dialer.go
+@@ -143,6 +143,15 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
+ 		}
+ 	}
+ 
++	if dest.Address.Family().IsDomain() && dest.Network == net.Network_TCP {
++		if ip := serverIPs.lookup(dest.Address.Domain()); ip != "" {
++			conn, err := dialer.DialContext(ctx, "tcp", gonet.JoinHostPort(ip, dest.Port.String()))
++			if err == nil || ctx.Err() != nil {
++				return conn, err
++			}
++			serverIPs.forget(dest.Address.Domain(), ip) // moved? ask again, the ordinary way
++		}
++	}
+ 	return dialer.DialContext(ctx, dest.Network.SystemString(), dest.NetAddr())
+ }
+ 
+diff --git a/transport/internet/websocket/connection.go b/transport/internet/websocket/connection.go
+index 97d0483..1ae49e2 100644
+--- a/transport/internet/websocket/connection.go
++++ b/transport/internet/websocket/connection.go
+@@ -103,6 +103,9 @@ func (c *connection) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 	return w.Close()
+ }
+ 
++// NetConn returns the connection below the WebSocket framing.
++func (c *connection) NetConn() net.Conn { return c.conn.NetConn() }
++
+ func (c *connection) Close() error {
+ 	var errs []interface{}
+ 	if err := c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second*5)); err != nil {
