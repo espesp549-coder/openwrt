@@ -475,6 +475,72 @@ index 0000000..981ce03
 +	}
 +	t.Fatal("not used again")
 +}
+diff --git a/common/zsplice/copy_linux.go b/common/zsplice/copy_linux.go
+index 8eef617..1c49bac 100644
+--- a/common/zsplice/copy_linux.go
++++ b/common/zsplice/copy_linux.go
+@@ -24,6 +24,12 @@ const Round = 256 << 10
+ // EOF (it returns nil then) or the first error. count is called after every
+ // round with the bytes moved.
+ func Copy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
++	return CopyLimited(d, src, dst, count, nil)
++}
++
++// CopyLimited asks limit before every round how many bytes that one may move;
++// 0 means as many as usual. limit may wait.
++func CopyLimited(d Dir, src, dst *net.TCPConn, count func(int64), limit func() int) error {
+ 	cnt := func(n int64) {
+ 		if n > 0 {
+ 			addBytes(d, n)
+@@ -31,7 +37,7 @@ func Copy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+ 		}
+ 	}
+ 	if Lean {
+-		return leanCopy(d, src, dst, cnt)
++		return leanCopy(d, src, dst, cnt, limit)
+ 	}
+ 	return classicCopy(d, src, dst, cnt)
+ }
+@@ -103,6 +109,7 @@ type lean struct {
+ 	rs, rd   syscall.RawConn
+ 	p        *pipe
+ 	inPipe   int
++	max      int // most bytes of this round
+ 	res      readResult
+ 	serr     error
+ 	werr     error
+@@ -146,7 +153,7 @@ func (s *lean) read(fd uintptr) bool {
+ 	}
+ 	retried := false
+ 	for {
+-		n, e := unix.Splice(int(fd), nil, s.p.w, nil, Round, spliceFlags)
++		n, e := unix.Splice(int(fd), nil, s.p.w, nil, s.max, spliceFlags)
+ 		switch {
+ 		case e == unix.EINTR:
+ 			continue
+@@ -357,8 +364,8 @@ func (s *lean) stopBatching() {
+ 	}
+ }
+ 
+-func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+-	s := &lean{d: d, src: src, dst: dst}
++func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64), limit func() int) error {
++	s := &lean{d: d, src: src, dst: dst, max: Round}
+ 	var err error
+ 	if s.rs, err = src.SyscallConn(); err != nil {
+ 		return err
+@@ -379,6 +386,11 @@ func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+ 	}()
+ 	for {
+ 		s.res, s.serr, s.waited, s.byWait = gotNothing, nil, false, false
++		if limit != nil {
++			if s.max = limit(); s.max <= 0 || s.max > Round {
++				s.max = Round
++			}
++		}
+ 		if s.batching {
+ 			s.src.SetReadDeadline(time.Now().Add(s.wait))
+ 		}
 diff --git a/common/zsplice/copy_test.go b/common/zsplice/copy_test.go
 new file mode 100644
 index 0000000..85dda30
@@ -558,15 +624,96 @@ index 0000000..85dda30
 +	}
 +	t.Log(Line())
 +}
+diff --git a/proxy/freedom/freedom.go b/proxy/freedom/freedom.go
+index 6439e8c..e9e9534 100644
+--- a/proxy/freedom/freedom.go
++++ b/proxy/freedom/freedom.go
+@@ -225,7 +225,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 		// a plain TCP socket: a transparent-proxy inbound may splice the upload straight into it (package uplink)
+ 		var handoff *uplink.Handoff
+ 		if destination.Network == net.Network_TCP && h.config.Fragment == nil && !isTLSConn(conn) {
+-			handoff = uplink.Offer(ctx, conn, timer)
++			handoff = uplink.Offer(ctx, conn, timer, uplink.Pace{})
+ 		}
+ 		err := buf.Copy(input, writer, buf.UpdateActivity(timer))
+ 		if handoff != nil {
+diff --git a/proxy/uplink/uplink.go b/proxy/uplink/uplink.go
+index b69ef21..2225fc0 100644
+--- a/proxy/uplink/uplink.go
++++ b/proxy/uplink/uplink.go
+@@ -45,6 +45,13 @@ var enabled = func() bool {
+ 
+ type key struct{}
+ 
++// Pace lets the outbound follow the upload (Moved, after every round) and hold
++// it back (Allow, before every round; see zsplice.CopyLimited). Both may be nil.
++type Pace struct {
++	Moved func(int64)
++	Allow func() int
++}
++
+ // Handoff is shared by the inbound and the outbound of one connection.
+ type Handoff struct {
+ 	offered atomic.Bool
+@@ -54,6 +61,7 @@ type Handoff struct {
+ 	to        *net.TCPConn      // the outbound's socket
+ 	toCounter stats.Counter
+ 	outTimer  *signal.ActivityTimer
++	pace      Pace
+ 
+ 	drained  chan struct{} // closed by the outbound: what it got through the pipe is on the wire
+ 	outDone  chan struct{} // closed by the outbound when its upload side ends, for whatever reason
+@@ -76,7 +84,7 @@ func NewContext(ctx context.Context) (context.Context, *Handoff) {
+ // rest of the upload may go to conn unchanged. It returns the handoff (nil
+ // when this connection cannot take it); the outbound then goes on copying,
+ // and when the copy ends calls Finish.
+-func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer) *Handoff {
++func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer, pace Pace) *Handoff {
+ 	h, _ := ctx.Value(key{}).(*Handoff)
+ 	if h == nil {
+ 		if !enabled {
+@@ -131,7 +139,7 @@ func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer) *Han
+ 		zsplice.Declined(zsplice.Up, zsplice.ReasonTransport) // TLS, REALITY, another transport, a dialer proxy, fragments
+ 		return nil
+ 	}
+-	h.to, h.outTimer = to, timer
++	h.to, h.outTimer, h.pace = to, timer, pace
+ 	h.offered.Store(true)
+ 	return h
+ }
+diff --git a/proxy/uplink/uplink_linux.go b/proxy/uplink/uplink_linux.go
+index 7cf16d4..ff35dd2 100644
+--- a/proxy/uplink/uplink_linux.go
++++ b/proxy/uplink/uplink_linux.go
+@@ -62,6 +62,9 @@ func (h *Handoff) Run(ctx context.Context, conn net.Conn, w buf.Writer, timer *s
+ 		if statWriter != nil {
+ 			statWriter.Counter.Add(n) // user stats
+ 		}
++		if h.pace.Moved != nil {
++			h.pace.Moved(n)
++		}
+ 		timer.Update()
+ 		if h.outTimer != nil {
+ 			h.outTimer.Update()
+@@ -69,7 +72,7 @@ func (h *Handoff) Run(ctx context.Context, conn net.Conn, w buf.Writer, timer *s
+ 	}
+ 	errors.LogDebug(ctx, "plain splice: uplink started")
+ 	done := zsplice.Started(zsplice.Up, h.kind)
+-	err := zsplice.Copy(zsplice.Up, from, h.to, count)
++	err := zsplice.CopyLimited(zsplice.Up, from, h.to, count, h.pace.Allow)
+ 	done(err)
+ 	if err != nil {
+ 		return finish(err)
 diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
-index 77be4c2..75269e4 100644
+index 77be4c2..042d722 100644
 --- a/proxy/vless/outbound/outbound.go
 +++ b/proxy/vless/outbound/outbound.go
-@@ -44,6 +44,16 @@ type Handler struct {
+@@ -44,6 +44,17 @@ type Handler struct {
  	serverPicker  protocol.ServerPicker
  	policyManager policy.Manager
  	cone          bool
 +	warm          warmPool
++	pace          pacer
 +}
 +
 +// Expect tells that a new connection is likely to be asked for in a moment.
@@ -579,7 +726,16 @@ index 77be4c2..75269e4 100644
  }
  
  // New creates a new VLess outbound handler.
-@@ -85,7 +95,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -64,6 +75,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
+ 		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+ 		cone:          ctx.Value("cone").(bool),
+ 	}
++	handler.pace.init(handler.warm.probe)
++	handler.warm.pace = &handler.pace
+ 
+ 	return handler, nil
+ }
+@@ -85,7 +98,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  			return retry.Stop(err) // the client has gone: dialing again only burns CPU
  		}
  		var err error
@@ -588,8 +744,641 @@ index 77be4c2..75269e4 100644
  		if err != nil {
  			if ctx.Err() != nil {
  				return retry.Stop(err)
+@@ -247,7 +260,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 			// and a transparent-proxy inbound may splice it straight into conn (package uplink)
+ 			var handoff *uplink.Handoff
+ 			if requestAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
+-				handoff = uplink.Offer(ctx, conn, timer)
++				flow := h.pace.flow(conn, true)
++				defer flow.close()
++				var pace uplink.Pace
++				if flow != nil {
++					pace = uplink.Pace{Moved: flow.add, Allow: flow.allow}
++				}
++				handoff = uplink.Offer(ctx, conn, timer, pace)
+ 			}
+ 			// from clientReader.ReadMultiBuffer to serverWriter.WriteMultiBuffer
+ 			err = buf.Copy(clientReader, serverWriter, buf.UpdateActivity(timer))
+@@ -276,6 +295,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 
+ 		if requestAddons.Flow == "" && responseAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
+ 			if s := newDownlinkSplice(ctx, conn); s != nil {
++				s.flow = h.pace.flow(conn, false)
++				defer s.flow.close()
+ 				if err := s.run(ctx, clientWriter, timer); err != nil {
+ 					return errors.New("failed to transfer response payload").Base(err).AtInfo()
+ 				}
+diff --git a/proxy/vless/outbound/pace.go b/proxy/vless/outbound/pace.go
+new file mode 100644
+index 0000000..cc519f4
+--- /dev/null
++++ b/proxy/vless/outbound/pace.go
+@@ -0,0 +1,418 @@
++package outbound
++
++import (
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/xtls/xray-core/common/platform"
++)
++
++// A download fills the queue in front of the slowest link (the cell) for as
++// long as the receive windows allow, and everything else then waits in that
++// queue: the ping goes from 50 ms to 500. What the link needs to run at full
++// speed is only its rate times the round trip. pacer measures both, for all
++// the connections of this outbound together (they share the link), and keeps
++// the windows of the big ones at that plus a small reserve. Small connections
++// are never touched, and nothing runs without traffic.
++//
++// Uploads work the same way, with what has been sent and not acknowledged:
++// the copy waits a moment when that is enough (allow). The size of the send
++// buffer would not do, splice goes well beyond it.
++//
++//   - The rate is the best of the last ticks, so a dip does not shrink the
++//     windows, and the reserve lets the rate grow by about half each tick.
++//   - The round trip comes from the handshakes: of ordinary connections and,
++//     during a download, of a spare one now and then, which the next request
++//     uses. An upload reads it from its own socket.
++//   - If the round trip stays long although the windows are small, the delay is
++//     not ours (another cell, another user): it is added to the base, so the
++//     windows cannot shrink and shrink. A short drain now and then checks.
++//
++// XRAY_LOWPING=off turns it off, XRAY_LOWPING_MS sets the reserve.
++var (
++	paceOn = func() bool {
++		switch platform.NewEnvFlag("xray.lowping").GetValue(func() string { return "" }) {
++		case "0", "off", "no", "false", "disable", "disabled":
++			return false
++		}
++		return true
++	}()
++	paceReserve = time.Duration(warmEnv("xray.lowping.ms", 0, 5, 1000)) * time.Millisecond
++)
++
++const (
++	paceAfter    = 256 << 10 // bytes before a connection is looked at
++	paceMinRate  = 128 << 10 // bytes/s: a slower link is left alone
++	paceBulk     = 16 << 10  // bytes/s: a connection that counts as one of the big ones
++	paceTicks    = 16        // the rate is the best of so many
++	paceMinWin   = 32 << 10
++	paceMaxWin   = 4 << 20
++	paceProbe    = 1200 * time.Millisecond // no handshake for so long: make one
++	paceDrain    = 2 * time.Minute         // between checks of the base
++	paceDrainMin = 8 * time.Second         // the first one after somebody else's delay was found
++)
++
++type pacer struct {
++	mu    sync.Mutex
++	base  time.Duration // the round trip of an empty link, 0: not known
++	rtt   time.Duration // the latest one
++	rttAt time.Time
++	probe func()
++	down  paceSide
++	up    paceSide
++}
++
++type paceSide struct {
++	p     *pacer
++	isUp  bool
++	next  atomic.Int64 // unix ns of the next tick
++	last  time.Time
++	flows map[*paceFlow]struct{}
++	ring  [paceTicks]int64 // rate of the last ticks
++	pos   int
++
++	win     int64         // what the windows add up to, 0: not limited yet
++	since   time.Time     // limited since
++	extra   time.Duration // delay on top of the base that is not ours
++	refRate int64         // when the trip was last as it should be
++	refAt   time.Time
++	drainAt time.Time // the next drain
++	settled time.Time // the queue is gone from here to drainTo
++	drainTo time.Time
++	drainEv time.Duration
++	seen    time.Duration // the shortest trip of the present drain
++	judge   bool          // the sample of the last drain is still to be looked at
++}
++
++// paceFlow is one direction of one connection. add is called by the goroutine
++// that copies.
++type paceFlow struct {
++	s      *paceSide
++	conn   *net.TCPConn
++	total  int64
++	n      atomic.Int64
++	in     bool
++	rate   int64
++	set    int64
++	win    atomic.Int64 // set, for allow
++	speed  atomic.Int64 // rate, for allow
++	closed bool
++	unack  int64 // sent and not acknowledged at the last tick
++}
++
++func (p *pacer) init(probe func()) {
++	p.probe = probe
++	p.down.p, p.up.p, p.up.isUp = p, p, true
++}
++
++func (p *pacer) flow(conn net.Conn, up bool) *paceFlow {
++	if !paceOn {
++		return nil
++	}
++	tcp, _ := rawTCP(conn)
++	if tcp == nil {
++		return nil
++	}
++	p.mu.Lock()
++	if p.base == 0 { // before this one can make a queue
++		if rtt := tcpRTT(tcp); rtt > 0 {
++			p.sampleLocked(rtt, time.Now())
++		}
++	}
++	p.mu.Unlock()
++	s := &p.down
++	if up {
++		s = &p.up
++	}
++	return &paceFlow{s: s, conn: tcp}
++}
++
++func (f *paceFlow) add(n int64) {
++	if f == nil || n <= 0 {
++		return
++	}
++	f.n.Add(n)
++	if !f.in {
++		if f.total += n; f.total < paceAfter {
++			return
++		}
++		f.in = true
++		f.s.join(f)
++	}
++	if now := time.Now(); now.UnixNano() >= f.s.next.Load() {
++		f.s.tick(now)
++	}
++}
++
++func (f *paceFlow) close() {
++	if f == nil {
++		return
++	}
++	f.s.p.mu.Lock()
++	defer f.s.p.mu.Unlock()
++	f.closed = true // an upload may still be copying and must not join now
++	delete(f.s.flows, f)
++}
++
++func (s *paceSide) join(f *paceFlow) {
++	s.p.mu.Lock()
++	defer s.p.mu.Unlock()
++	if f.closed {
++		return
++	}
++	if s.flows == nil {
++		s.flows = make(map[*paceFlow]struct{})
++	}
++	f.n.Store(0)
++	if s.isUp {
++		f.unack = unacked(f.conn)
++	}
++	s.flows[f] = struct{}{}
++}
++
++// allow is called before each round of an upload. It waits while enough is
++// under way and returns how much may follow, 0 for no limit.
++func (f *paceFlow) allow() int {
++	win := f.win.Load()
++	if win == 0 {
++		return 0
++	}
++	for range 20 {
++		room := win - unacked(f.conn)
++		if room >= min(win/8, 16<<10) {
++			return int(room)
++		}
++		wait := time.Duration((win/8 - room) * int64(time.Second) / max(f.speed.Load(), paceBulk))
++		time.Sleep(min(max(wait, 2*time.Millisecond), 50*time.Millisecond))
++		win = f.win.Load()
++	}
++	return 16 << 10 // the link has stopped: leave it to TCP
++}
++
++// sample is told the round trip of every handshake.
++func (p *pacer) sample(rtt time.Duration, now time.Time) {
++	if rtt <= 0 {
++		return
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.sampleLocked(rtt, now)
++}
++
++func (p *pacer) sampleLocked(rtt time.Duration, now time.Time) {
++	p.rtt, p.rttAt = rtt, now
++	for _, s := range []*paceSide{&p.down, &p.up} {
++		if s.judge && !now.Before(s.settled) && now.Before(s.drainTo) && (s.seen == 0 || rtt < s.seen) {
++			s.seen = rtt
++		}
++	}
++	if p.base == 0 || rtt < p.base {
++		p.base = rtt
++	}
++}
++
++func (p *pacer) reserve() time.Duration {
++	if paceReserve > 0 {
++		return paceReserve
++	}
++	return min(max(p.base/2, 30*time.Millisecond), 80*time.Millisecond)
++}
++
++func (s *paceSide) tick(now time.Time) {
++	p := s.p
++	p.mu.Lock()
++	every := min(max(p.base, 100*time.Millisecond), 250*time.Millisecond)
++	if now.UnixNano() < s.next.Load() {
++		p.mu.Unlock()
++		return
++	}
++	s.next.Store(now.Add(every).UnixNano())
++	el := now.Sub(s.last)
++	s.last = now
++	var total, bulk int64
++	var best *paceFlow
++	for f := range s.flows {
++		n := f.n.Swap(0)
++		if s.isUp { // what has arrived, not what the socket has taken
++			q := unacked(f.conn)
++			n, f.unack = max(n-(q-f.unack), 0), q
++		}
++		r := n * int64(time.Second) / int64(max(el, time.Millisecond))
++		f.rate = (f.rate + r) / 2
++		f.speed.Store(f.rate)
++		total += r
++		if f.rate >= paceBulk {
++			bulk++
++			if best == nil || f.rate > best.rate {
++				best = f
++			}
++		}
++	}
++	if el > max(3*every, time.Second) { // after a pause: that was no measurement
++		if el > 30*time.Second {
++			s.ring = [paceTicks]int64{}
++			s.releaseLocked()
++		}
++		p.mu.Unlock()
++		return
++	}
++	if s.isUp && best != nil {
++		if rtt := tcpRTT(best.conn); rtt > 0 {
++			p.sampleLocked(rtt, now)
++		}
++	}
++	draining := now.Before(s.drainTo)
++	if !draining {
++		s.ring[s.pos] = total
++		s.pos = (s.pos + 1) % paceTicks
++	}
++	var rate int64
++	for _, r := range s.ring {
++		rate = max(rate, r)
++	}
++	probe := p.probe
++	if s.isUp || rate < paceMinRate || (now.Sub(p.rttAt) < paceProbe && !s.judge) {
++		probe = nil
++	}
++	if s.judge && (now.Before(s.settled) || s.seen > 0) {
++		probe = nil // not yet, or already answered
++	}
++	if s.win > 0 && rate < paceMinRate {
++		s.releaseLocked()
++	}
++	if p.base > 0 && rate >= paceMinRate && bulk > 0 {
++		s.checkLocked(now, rate)
++		draining = now.Before(s.drainTo)
++		base, reserve := p.base+s.extra, p.reserve()
++		other := &p.up
++		if s.isUp {
++			other = &p.down
++		}
++		if other.win > 0 && now.Sub(other.last) < time.Second {
++			// Traffic the other way: the acknowledgements wait in its queue.
++			base += reserve
++		}
++		win := rate * int64(base+reserve) / int64(time.Second)
++		if p.rtt < base+reserve/3 && now.Sub(p.rttAt) < 3*time.Second {
++			// there is no queue: starting, or held back by losses
++			if s.isUp {
++				win *= 2
++			} else { // sampled too seldom for more
++				win = max(win, 128<<10)
++			}
++		}
++		if s.win == 0 {
++			s.since = now
++		}
++		s.win = win
++		if draining {
++			win = rate * int64(base) / int64(time.Second) / 2
++		}
++		s.applyLocked(win, bulk, draining)
++	}
++	p.mu.Unlock()
++	if probe != nil {
++		probe()
++	}
++}
++
++// checkLocked finds out whether the base is still right. A long trip at a low
++// rate is either a slower link with our queue in front of it or a longer way,
++// and the two look the same until the queue is gone. So the windows go down
++// for a moment (a drain), and the trip after that is the answer.
++func (s *paceSide) checkLocked(now time.Time, rate int64) {
++	p := s.p
++	if s.win == 0 {
++		return
++	}
++	if s.drainAt.IsZero() {
++		s.drainEv = paceDrainMin
++		s.drainAt = now.Add(paceDrain)
++	}
++	if now.Before(s.drainTo) {
++		return
++	}
++	if s.judge {
++		s.judge = false
++		if s.seen == 0 {
++			return // no answer
++		}
++		over, was := s.seen-p.base, s.extra
++		if over <= p.reserve() {
++			s.extra = 0
++		} else {
++			s.extra = over
++		}
++		if d := s.extra - was; d > p.reserve()/2 || d < -p.reserve()/2 {
++			s.drainEv = paceDrainMin
++			if d > 0 { // the rate has suffered from it
++				s.ring[s.pos] = max(s.ring[s.pos], s.refRate)
++			}
++		} else {
++			s.drainEv = min(2*s.drainEv, paceDrain)
++		}
++		s.refRate = 0
++		s.drainAt = now.Add(paceDrain)
++		if s.extra > 0 {
++			s.drainAt = now.Add(s.drainEv)
++		}
++		return
++	}
++	switch {
++	case p.rtt <= p.base+s.extra+p.reserve()*5/4:
++		s.refRate = max(rate, s.refRate*99/100)
++		s.refAt = now
++	case rate < s.refRate*93/100 && now.Sub(s.refAt) > 2*time.Second && now.Sub(s.drainTo) > s.drainEv:
++		s.drainAt = now
++	}
++	if !now.Before(s.drainAt) {
++		s.settled = now.Add(min(p.rtt+50*time.Millisecond, 700*time.Millisecond))
++		s.drainTo = s.settled.Add(p.base + s.extra + 250*time.Millisecond)
++		s.judge, s.seen = true, 0
++	}
++}
++
++// releaseLocked takes the limits away.
++func (s *paceSide) releaseLocked() {
++	s.win = 0
++	for f := range s.flows {
++		if f.set > 0 {
++			f.set = 0
++			f.win.Store(0)
++			if !s.isUp {
++				f.conn.SetReadBuffer(paceMaxWin)
++			}
++		}
++	}
++}
++
++// applyLocked shares win among the big connections: most of it by what they
++// carry, some of it evenly so that a new one can grow.
++func (s *paceSide) applyLocked(win, bulk int64, draining bool) {
++	var all int64
++	for f := range s.flows {
++		if f.rate >= paceBulk {
++			all += f.rate
++		}
++	}
++	for f := range s.flows {
++		if f.rate < paceBulk {
++			continue
++		}
++		w := win*4/5*f.rate/all + win/5/bulk
++		w = min(max(w, paceMinWin), paceMaxWin)
++		if f.set > 0 && !draining {
++			w = max(w, f.set*3/4) // smaller step by step
++			if d := w - f.set; d < f.set/8 && d > -f.set/8 {
++				continue
++			}
++		}
++		f.set = w
++		f.win.Store(w)
++		if !s.isUp { // the kernel doubles the number for its own overhead
++			f.conn.SetReadBuffer(int(w))
++		}
++	}
++}
+diff --git a/proxy/vless/outbound/pace_test.go b/proxy/vless/outbound/pace_test.go
+new file mode 100644
+index 0000000..b4fa1f3
+--- /dev/null
++++ b/proxy/vless/outbound/pace_test.go
+@@ -0,0 +1,179 @@
++//go:build linux
++
++package outbound
++
++import (
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++)
++
++func pacePair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	t.Helper()
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	a, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := l.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { a.Close(); b.Close() })
++	return a.(*net.TCPConn), b.(*net.TCPConn)
++}
++
++// sim drives the download side with a clock of its own: a link of rate bytes/s
++// and a way of rtt, one or more flows.
++type sim struct {
++	p   *pacer
++	fs  []*paceFlow
++	now time.Time
++}
++
++func newSim(t *testing.T, flows int) *sim {
++	s := &sim{p: &pacer{}, now: time.Now()}
++	s.p.init(nil)
++	for range flows {
++		a, _ := pacePair(t)
++		f := &paceFlow{s: &s.p.down, conn: a}
++		s.p.down.join(f)
++		s.fs = append(s.fs, f)
++	}
++	return s
++}
++
++// run lets d pass; the trip and the rate follow from the windows.
++func (s *sim) run(d time.Duration, rate int64, rtt time.Duration) (trip time.Duration, got int64) {
++	step := max(s.p.base, 100*time.Millisecond) + time.Millisecond
++	for end := s.now.Add(d); s.now.Before(end); {
++		s.now = s.now.Add(step)
++		win := s.p.down.win
++		if s.now.Before(s.p.down.drainTo) {
++			win = win * int64(s.p.base+s.p.down.extra) / int64(s.p.base+s.p.down.extra+s.p.reserve()) / 2
++		}
++		if win == 0 {
++			win = rate // no limit: a second of queue
++		}
++		got = min(rate, win*int64(time.Second)/int64(rtt))
++		trip = max(rtt, time.Duration(win*int64(time.Second)/rate))
++		for _, f := range s.fs {
++			f.n.Store(got * int64(step) / int64(time.Second) / int64(len(s.fs)))
++		}
++		s.p.sample(trip, s.now)
++		s.p.down.tick(s.now)
++	}
++	return
++}
++
++func TestPaceQueue(t *testing.T) {
++	s := newSim(t, 2)
++	s.p.sample(50*time.Millisecond, s.now)
++	trip, got := s.run(10*time.Second, 5<<20, 50*time.Millisecond)
++	if trip > 100*time.Millisecond || got != 5<<20 {
++		t.Fatal(trip, got)
++	}
++	// the link gets faster
++	if _, got = s.run(5*time.Second, 20<<20, 50*time.Millisecond); got != 20<<20 {
++		t.Fatal("stays slow", got)
++	}
++}
++
++// The way becomes longer than what the base allows for: full speed must return.
++func TestPaceLongerWay(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now)
++	s.run(20*time.Second, 5<<20, 50*time.Millisecond)
++	for _, rtt := range []time.Duration{110, 250, 60} {
++		_, got := s.run(40*time.Second, 5<<20, rtt*time.Millisecond)
++		if got < 5<<20*95/100 {
++			t.Errorf("rtt %d: %d of %d", rtt, got, 5<<20)
++		}
++	}
++	if s.p.down.extra > 60*time.Millisecond {
++		t.Error("extra kept", s.p.down.extra)
++	}
++}
++
++func TestPaceRelease(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	f := s.fs[0]
++	if f.win.Load() == 0 {
++		t.Fatal("no limit")
++	}
++	s.run(10*time.Second, 50<<10, 50*time.Millisecond) // a trickle
++	if f.win.Load() != 0 || s.p.down.win != 0 {
++		t.Fatal("limit kept")
++	}
++	f.close()
++	s.p.down.join(f) // late
++	if len(s.p.down.flows) != 0 {
++		t.Fatal("left behind")
++	}
++	var none *paceFlow
++	none.add(1)
++	none.close()
++}
++
++// An upload into a socket nobody reads must not be held for ever, and closing
++// ends the wait.
++func TestPaceAllow(t *testing.T) {
++	a, _ := pacePair(t)
++	p := &pacer{}
++	p.init(nil)
++	f := &paceFlow{s: &p.up, conn: a}
++	if f.allow() != 0 {
++		t.Fatal("limited without a window")
++	}
++	a.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
++	a.Write(make([]byte, 32<<20))
++	f.win.Store(64 << 10)
++	start := time.Now()
++	if n := f.allow(); n <= 0 || time.Since(start) > 2*time.Second {
++		t.Fatal(n, time.Since(start))
++	}
++	a.Close()
++	start = time.Now()
++	f.allow()
++	if time.Since(start) > 100*time.Millisecond {
++		t.Fatal("waits on a closed connection")
++	}
++}
++
++func TestPaceConcurrent(t *testing.T) {
++	p := &pacer{}
++	p.init(func() {})
++	var wg sync.WaitGroup
++	for i := range 12 {
++		a, b := pacePair(t)
++		go io.Copy(io.Discard, b)
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			f := p.flow(a, i%2 == 0)
++			go func() { time.Sleep(time.Duration(200+20*i) * time.Millisecond); f.close() }()
++			for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
++				f.allow()
++				n, err := a.Write(make([]byte, 32<<10))
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				f.add(int64(n))
++				p.sample(time.Millisecond, time.Now())
++			}
++		}()
++	}
++	wg.Wait()
++	if len(p.up.flows)+len(p.down.flows) != 0 {
++		t.Fatal("flows left")
++	}
++}
 diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
-index 3f04837..4aa9d9e 100644
+index 3f04837..c4c4492 100644
 --- a/proxy/vless/outbound/splice_linux.go
 +++ b/proxy/vless/outbound/splice_linux.go
 @@ -17,6 +17,7 @@ package outbound
@@ -600,16 +1389,17 @@ index 3f04837..4aa9d9e 100644
  
  	"github.com/xtls/xray-core/app/dispatcher"
  	"github.com/xtls/xray-core/common/buf"
-@@ -53,6 +54,8 @@ type downlinkSplice struct {
+@@ -53,6 +54,9 @@ type downlinkSplice struct {
  	srcCounter stats.Counter
  	dstCounter stats.Counter
  	inTimer    *signal.ActivityTimer
 +	direct     net.Conn // set when the bytes cannot be spliced: read here, write to out
 +	out        net.Conn
++	flow       *paceFlow
  }
  
  // newDownlinkSplice returns nil unless every byte the server sends from now
-@@ -94,7 +97,16 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+@@ -94,7 +98,16 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
  	}
  	if s.src, ok = c.(*net.TCPConn); !ok {
  		zsplice.Declined(zsplice.Down, zsplice.ReasonTransport) // TLS, REALITY, another transport or a dialer proxy
@@ -627,7 +1417,7 @@ index 3f04837..4aa9d9e 100644
  	}
  	c = inbound.Conn
  	if sc, isCounter := c.(*stat.CounterConnection); isCounter {
-@@ -128,6 +140,9 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+@@ -128,10 +141,14 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
  // server has finished sending, or the first error.
  func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *signal.ActivityTimer) (err error) {
  	statWriter, _ := writer.(*dispatcher.SizeStatWriter)
@@ -637,7 +1427,12 @@ index 3f04837..4aa9d9e 100644
  	count := func(n int64) {
  		if n <= 0 {
  			return
-@@ -172,3 +187,54 @@ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *sign
+ 		}
++		s.flow.add(n)
+ 		if s.srcCounter != nil {
+ 			s.srcCounter.Add(n) // outbound stats
+ 		}
+@@ -172,3 +189,55 @@ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *sign
  	// once the data stops).
  	return zsplice.Copy(zsplice.Down, s.src, s.dst, count)
  }
@@ -671,6 +1466,7 @@ index 3f04837..4aa9d9e 100644
 +			if statWriter != nil {
 +				statWriter.Counter.Add(n)
 +			}
++			s.flow.add(n)
 +			timer.Update()
 +			if s.inTimer != nil {
 +				s.inTimer.Update()
@@ -692,12 +1488,25 @@ index 3f04837..4aa9d9e 100644
 +		}
 +	}
 +}
+diff --git a/proxy/vless/outbound/splice_other.go b/proxy/vless/outbound/splice_other.go
+index 2496d5e..b1ff20e 100644
+--- a/proxy/vless/outbound/splice_other.go
++++ b/proxy/vless/outbound/splice_other.go
+@@ -11,7 +11,7 @@ import (
+ )
+ 
+ // The zero-copy downlink (splice_linux.go) needs splice(2).
+-type downlinkSplice struct{}
++type downlinkSplice struct{ flow *paceFlow }
+ 
+ func newDownlinkSplice(context.Context, net.Conn) *downlinkSplice { return nil }
+ 
 diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
 new file mode 100644
-index 0000000..f511bfc
+index 0000000..f44dba3
 --- /dev/null
 +++ b/proxy/vless/outbound/warm.go
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,498 @@
 +package outbound
 +
 +import (
@@ -810,6 +1619,8 @@ index 0000000..f511bfc
 +	sealed   bool // TLS or REALITY
 +	disabled bool
 +	timer    *time.Timer
++	dialer   internet.Dialer // of the last request, for probe
++	pace     *pacer
 +}
 +
 +// dial returns a connection to dest that nobody has written to.
@@ -837,7 +1648,7 @@ index 0000000..f511bfc
 +	if now.Sub(p.hintAt) < p.ttl {
 +		p.hints = 0
 +	}
-+	p.hintAt, p.tag = time.Time{}, ob.Tag
++	p.hintAt, p.tag, p.dialer = time.Time{}, ob.Tag, dialer
 +	p.noteLocked(now)
 +	c, spare := p.takeLocked(now), true
 +	if c == nil {
@@ -939,6 +1750,34 @@ index 0000000..f511bfc
 +	p.armLocked()
 +}
 +
++// probe opens a connection to learn the round trip from, and leaves it to the
++// next request.
++func (p *warmPool) probe() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if warmMax == 0 || p.disabled || p.failing || p.ttl == 0 || p.dialer == nil {
++		return
++	}
++	now := time.Now()
++	p.sweepLocked(now)
++	for _, c := range p.idle {
++		if !c.ready() {
++			return
++		}
++	}
++	if p.disabled {
++		return
++	}
++	ob := &session.Outbound{Target: p.dest, Tag: p.tag, Name: "vless"}
++	c := p.startLocked(context.Background(), p.dialer, ob, now)
++	if len(p.idle) > 0 {
++		c.discard()
++		return
++	}
++	p.idle = append(p.idle, c)
++	p.armLocked()
++}
++
 +// noteLocked keeps the request rate up to date.
 +func (p *warmPool) noteLocked(now time.Time) {
 +	if now.Sub(p.last) > warmBurstGap {
@@ -1002,6 +1841,9 @@ index 0000000..f511bfc
 +		c.took = time.Since(c.start)
 +		if c.err == nil {
 +			c.tcp, sealed = rawTCP(c.conn)
++			if c.tcp != nil && p.pace != nil {
++				p.pace.sample(tcpRTT(c.tcp), time.Now())
++			}
 +		}
 +		p.mu.Lock()
 +		p.failing = c.err != nil
@@ -1165,14 +2007,15 @@ index 0000000..f511bfc
 +}
 diff --git a/proxy/vless/outbound/warm_linux.go b/proxy/vless/outbound/warm_linux.go
 new file mode 100644
-index 0000000..667a13d
+index 0000000..0d65703
 --- /dev/null
 +++ b/proxy/vless/outbound/warm_linux.go
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,50 @@
 +package outbound
 +
 +import (
 +	"net"
++	"time"
 +
 +	"golang.org/x/sys/unix"
 +)
@@ -1190,19 +2033,54 @@ index 0000000..667a13d
 +	})
 +	return ok
 +}
++
++// tcpRTT is the smoothed round trip of the connection, 0 if unknown.
++func tcpRTT(c *net.TCPConn) (rtt time.Duration) {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	rc.Control(func(fd uintptr) {
++		if info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil {
++			rtt = time.Duration(info.Rtt) * time.Microsecond
++		}
++	})
++	return rtt
++}
++
++// unacked is how much the connection still has to get to the other side.
++func unacked(c *net.TCPConn) (n int64) {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	rc.Control(func(fd uintptr) {
++		if q, err := unix.IoctlGetInt(int(fd), unix.TIOCOUTQ); err == nil {
++			n = int64(q)
++		}
++	})
++	return n
++}
 diff --git a/proxy/vless/outbound/warm_other.go b/proxy/vless/outbound/warm_other.go
 new file mode 100644
-index 0000000..ac11218
+index 0000000..ced763b
 --- /dev/null
 +++ b/proxy/vless/outbound/warm_other.go
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,14 @@
 +//go:build !linux
 +
 +package outbound
 +
-+import "net"
++import (
++	"net"
++	"time"
++)
 +
 +func established(*net.TCPConn) bool { return true }
++
++func tcpRTT(*net.TCPConn) time.Duration { return 0 }
++
++func unacked(*net.TCPConn) int64 { return 0 }
 diff --git a/proxy/vless/outbound/warm_test.go b/proxy/vless/outbound/warm_test.go
 new file mode 100644
 index 0000000..9fb6e83
