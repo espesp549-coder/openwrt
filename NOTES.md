@@ -39,7 +39,12 @@
 - Source comparison, job a (run 51173977492), against the 12.06.03 tree: V12.06.03.00 archive byte-identical to the reference; 12.06.04.00 kernel tree identical (52597 files); 12.05.05.00: 69 files differ, none in receive path/GRO/rmnet_data/netdevice.h/skbuff.h/arch configs, but ipa_v3/ipa_i.h (struct ipa3_ep_context), crypto/internal/hash.h, msm_gsi.h, sockev_nlmcast.c; MR1100-1RDMES-MR1 (2017-08): 291 files differ, also none in the receive path; defconfig differs (PPP, USB_NET_*, USB_STORAGE_*, THERMAL_MONITOR, USB_EHSET).
 - QEMU (vanilla 3.18.31, r9 + check, table from that kernel): loads, 48 MB download sha256 same twice; hold mode 34778 packets -> 1620. One constant changed (MAX_GRO_SKBS): refused, one line, nothing left.
 
+- QEMU (base with -mword-relocations): `ref` and `moved` (other addresses, other date) LOAD with sha256-checked downloads; `field` (hard_header_len moved) and `insn` (one constant) are REFUSED, one line. The rest of the variants: see below or qt-*.log.
+- RDMES and 12.05.05: no changed .c file holds a checked function, no changed option is in the module's list (485 names of the test build; repeat with kernels/out/r9/options.txt).
+
 ## Failed / traps
+- The `moved` test found three faults of the check that would have refused EVERY other kernel: tables without text in .rodata hashed as text, the tables of kallsyms.c itself, and the word `_end` (= upper limit). Fixed in xlite_gro_kcheck.h. Table words now: first two words, addresses masked.
+- run 51176421808 module job: `__memzero` missing in funcs.txt. Fixed.
 - busybox insmod tries finit_module, then init_module: a refused module gives TWO equal log lines on a busybox that does this. One call = one line (kernels/qemu/net.c `net load`).
 - Vanilla test kernel must be built with KCFLAGS=-mword-relocations. The device kernel has no movt in the checked functions (0 of 10407 words); vanilla has, and then the same code at other addresses is refused (safe, but the `moved` test failed for that reason).
 - A changed KBUILD_BUILD_TIMESTAMP alone does not change uname -v: delete include/generated/compile.h.
@@ -48,12 +53,12 @@
 - First vanilla kernel had no IKCONFIG (config came from /dev/stdin); fixed in .config, rebuild was running when this was written.
 
 ## Not proven yet
-- No device module with the check yet, no struct field proof. QEMU: moved addresses (load), field, missing, option, timerstats, 3.18.48 (refuse) not seen yet.
+- No device module with the check yet, no struct field proof. QEMU: missing, option, timerstats, 3.18.48 (refuse) not seen yet.
 - RDMES: the config sum may refuse it (PPP etc.), to be looked at.
 
 ## Open steps
 1. Results of run 51173977492 jobs a and b (GPL trees against 12.06.03): kernels/data/*.txt, *.diff.xz. Then the firmware table.
-2. Run 51176421808 (kernels-device.yml): r9 device module + checks, then fields.py in 2 parts -> kernels/out/.
+2. Run 51179101590 (kernels-device.yml; its module has the OLD check, push kernels/kcheck without [skip ci] after `fields` is done): r9 device module + checks, then fields.py in 2 parts -> kernels/out/.
 3. Local (S/vgo.sh builds base + variants, log vgo.log; one boot: `bash $S/qt.sh NAME load|refuse`): `S=$S bash $S/vm.sh $S/q/linux-3.18.31 $S/k/kernels/src/xlite_gro_r9.c $S/i0 $S/m0`
 4. QEMU (busybox initramfs, veth named rmnet_data0): must load on the right kernel and on one with moved addresses, with a sha256-checked download; must refuse with one log line: one constant changed (MAX_GRO_SKBS), a moved net_device field, a renamed dev_gro_receive, an option that matters, another 3.18.y source.
 5. If warn_slowpath line numbers differ between trees: decide then, do not loosen the check without proof.

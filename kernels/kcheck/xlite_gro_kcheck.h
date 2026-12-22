@@ -33,6 +33,7 @@
 #define KC_INIT		0xcbf29ce484222325ULL
 
 static unsigned long xg_kc_lo, xg_kc_hi, xg_kc_ro, xg_kc_roend;
+static int xg_kc_own __initdata;	/* function of kallsyms.c: its tables have no symbol, and are different in every kernel */
 static char xg_kc_buf[KSYM_SYMBOL_LEN + 32] __initdata;
 
 static u64 __init xg_kc_str(u64 h, const char *s, unsigned int n)
@@ -45,8 +46,8 @@ static u64 __init xg_kc_str(u64 h, const char *s, unsigned int n)
 /* what an address means: symbol and offset, or the text of a string */
 static u64 __init xg_kc_ref(u64 h, unsigned long a)
 {
+	unsigned long off, s = a, e;
 	char *p, *plus = NULL;
-	unsigned long off;
 	unsigned int n;
 
 	KC_SPRINT(xg_kc_buf, a);
@@ -57,11 +58,20 @@ static u64 __init xg_kc_ref(u64 h, unsigned long a)
 		return KC_MIX(h, 0x200);	/* no symbol: cannot match a table entry by accident */
 	off = simple_strtoul(plus + 1, NULL, 16);
 	if (off && a >= xg_kc_ro && a < xg_kc_roend) {
-		unsigned long s = a, e;
+		if (xg_kc_own)
+			return KC_MIX(h, 0x700);
+		for (e = a; e < a + 200 && e < xg_kc_roend && KC_BYTE(e); e++) {
+			u8 b = KC_BYTE(e);
 
-		for (e = a; e < a + 200 && e < xg_kc_roend && KC_BYTE(e); e++)
-			if (KC_BYTE(a) == '/' && KC_BYTE(e) == '/')
+			/* not a text (0x01 is KERN_SOH): a table. Its first two words, if they are no addresses */
+			if (b > 126 || (b < ' ' && b != '\n' && b != '\t' && b != 1)) {
+				for (e = a & ~3UL, s = e + 8; e < s && e + 4 <= xg_kc_roend; e += 4)
+					h = KC_MIX(h, KC_WORD(e) >= xg_kc_lo && KC_WORD(e) <= xg_kc_hi ? 0x700 : KC_WORD(e));
+				return KC_MIX(h, 0x701);
+			}
+			if (KC_BYTE(a) == '/' && b == '/')
 				s = e + 1;
+		}
 		h = KC_MIX(h, 0x300);
 		for (; s < e; s++)
 			h = KC_MIX(h, KC_BYTE(s));
@@ -86,6 +96,7 @@ static u64 __init xg_kc_func(const char *name, const u16 *pv)
 
 	if (a < xg_kc_lo || a >= xg_kc_hi || (a & 3))
 		return 0;
+	xg_kc_own = (name[0] == 'k' && name[1] == 'a') || !strcmp(name, "get_symbol_pos");
 	KC_SPRINT(xg_kc_buf, a);
 	for (p = xg_kc_buf; *p && *p != '/'; p++)
 		;
@@ -101,7 +112,7 @@ static u64 __init xg_kc_func(const char *name, const u16 *pv)
 			if ((w & 0xff) != KC_PVBYTE())
 				return 0;
 			w = (w & ~0xffU) | 0x81;
-		} else if (w >= xg_kc_lo && w < xg_kc_hi) {
+		} else if (w >= xg_kc_lo && w <= xg_kc_hi) {	/* _end is an address too */
 			h = xg_kc_ref(KC_MIX(h, 0x400), w);
 			continue;
 		} else if ((w >> 28) != 15 && ((w >> 25) & 7) == 5) {
