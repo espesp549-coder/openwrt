@@ -1,0 +1,64 @@
+# struct | header | field | declaration for its new place at the end of the struct | used by
+sk_buff | include/linux/skbuff.h | next | struct sk_buff *next; | r9
+sk_buff | include/linux/skbuff.h | prev | struct sk_buff *prev; | r9
+sk_buff | include/linux/skbuff.h | dev | struct net_device *dev; | r9
+sk_buff | include/linux/skbuff.h | cb | char cb[48] __aligned(8); | r9
+sk_buff | include/linux/skbuff.h | len | unsigned int len; | r9
+sk_buff | include/linux/skbuff.h | data_len | unsigned int data_len; | r9
+sk_buff | include/linux/skbuff.h | cloned | __u8 cloned:1; | r9
+sk_buff | include/linux/skbuff.h | head_frag | __u8 head_frag:1; | r9
+sk_buff | include/linux/skbuff.h | ip_summed | __u8 ip_summed:2; | r9
+sk_buff | include/linux/skbuff.h | protocol | __be16 protocol; | r9
+sk_buff | include/linux/skbuff.h | data | unsigned char *data; | r9
+sk_buff | include/linux/skbuff.h | truesize | unsigned int truesize; | r9
+sk_buff | include/linux/skbuff.h | users | atomic_t users; | r9
+sk_buff | include/linux/skbuff.h | end | sk_buff_data_t end; | r9
+sk_buff | include/linux/skbuff.h | head | unsigned char *head; | r10
+sk_buff | include/linux/skbuff.h | tail | sk_buff_data_t tail; | r10
+sk_buff | include/linux/skbuff.h | pkt_type | __u8 pkt_type:3; | r10
+sk_buff | include/linux/skbuff.h | csum_start | __u16 csum_start; | r10
+sk_buff | include/linux/skbuff.h | csum_offset | __u16 csum_offset; | r10
+sk_buff | include/linux/skbuff.h | network_header | __u16 network_header; | r10
+sk_buff | include/linux/skbuff.h | transport_header | __u16 transport_header; | r10
+sk_buff | include/linux/skbuff.h | mac_header | __u16 mac_header; | r10
+skb_shared_info | include/linux/skbuff.h | dataref | atomic_t dataref; | r9
+skb_shared_info | include/linux/skbuff.h | nr_frags | unsigned char nr_frags; | r10
+skb_shared_info | include/linux/skbuff.h | gso_size | unsigned short gso_size; | r10
+skb_shared_info | include/linux/skbuff.h | gso_segs | unsigned short gso_segs; | r10
+skb_shared_info | include/linux/skbuff.h | gso_type | unsigned short gso_type; | r10
+skb_shared_info | include/linux/skbuff.h | frags | skb_frag_t frags[MAX_SKB_FRAGS]; | r10
+sk_buff_head | include/linux/skbuff.h | qlen | __u32 qlen; | r9
+net_device | include/linux/netdevice.h | name | char name[IFNAMSIZ]; | r9
+net_device | include/linux/netdevice.h | netdev_ops | const struct net_device_ops *netdev_ops; | r9
+net_device | include/linux/netdevice.h | features | netdev_features_t features; | r9
+net_device | include/linux/netdevice.h | hw_features | netdev_features_t hw_features; | r9
+net_device | include/linux/netdevice.h | wanted_features | netdev_features_t wanted_features; | r9
+net_device | include/linux/netdevice.h | flags | unsigned int flags; | r9
+net_device | include/linux/netdevice.h | mtu | unsigned int mtu; | r9
+net_device | include/linux/netdevice.h | type | unsigned short type; | r9
+net_device | include/linux/netdevice.h | hard_header_len | unsigned short hard_header_len; | r9
+net_device | include/linux/netdevice.h | addr_len | unsigned char addr_len; | r9
+net_device | include/linux/netdevice.h | tx_queue_len | unsigned long tx_queue_len; | r9
+net_device | include/linux/netdevice.h | pcpu_refcnt | int __percpu *pcpu_refcnt; | r9
+net_device | include/linux/netdevice.h | nd_net | struct net *nd_net; | r9
+net_device | include/linux/netdevice.h | rx_handler | rx_handler_func_t __rcu *rx_handler; | r10
+net_device | include/linux/netdevice.h | rx_handler_data | void __rcu *rx_handler_data; | r10
+net_device | include/linux/netdevice.h | stats | struct net_device_stats stats; | r10
+napi_struct | include/linux/netdevice.h | state | unsigned long state; | r9
+napi_struct | include/linux/netdevice.h | poll | int (*poll)(struct napi_struct *, int); | r9
+net_device_ops | include/linux/netdevice.h | ndo_start_xmit | netdev_tx_t (*ndo_start_xmit) (struct sk_buff *skb, struct net_device *dev); | r9
+packet_type | include/linux/netdevice.h | type | __be16 type; | r10
+packet_type | include/linux/netdevice.h | dev | struct net_device *dev; | r10
+packet_type | include/linux/netdevice.h | func | int (*func) (struct sk_buff *, struct net_device *, struct packet_type *, struct net_device *); | r10
+packet_type | include/linux/netdevice.h | id_match | bool (*id_match)(struct packet_type *ptype, struct sock *sk); | r10
+packet_type | include/linux/netdevice.h | af_packet_priv | void *af_packet_priv; | r10
+hrtimer | include/linux/hrtimer.h | function | enum hrtimer_restart (*function)(struct hrtimer *); | r9
+timer_list | include/linux/timer.h | entry | struct list_head entry; | r9
+timer_list | include/linux/timer.h | expires | unsigned long expires; | r9
+timer_list | include/linux/timer.h | function | void (*function)(unsigned long); | r9
+timer_list | include/linux/timer.h | data | unsigned long data; | r9
+notifier_block | include/linux/notifier.h | notifier_call | notifier_fn_t notifier_call; | r9
+nf_hook_ops | include/linux/netfilter.h | hook | nf_hookfn *hook; | r10
+nf_hook_ops | include/linux/netfilter.h | pf | u_int8_t pf; | r10
+nf_hook_ops | include/linux/netfilter.h | hooknum | unsigned int hooknum; | r10
+nf_hook_ops | include/linux/netfilter.h | priority | int priority; | r10
