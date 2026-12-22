@@ -7,7 +7,7 @@ name: xlite-gro fast
 on:
   push:
     branches: [xlite-gro-r10]
-    paths: ['xlite_gro/**', 'g5/**', 'ci/**', 'harness/**', '.github/workflows/xlite-gro-fast.yml']
+    paths: ['xlite_gro/**', 'g5/**', 'ci/**', 'harness/**', '.github/workflows/xlite-gro-fast.yml', '.github/workflows/xlite-gro-qemu.yml']
   workflow_dispatch:
 concurrency:
   group: xlite-gro-fast-${{ github.ref }}

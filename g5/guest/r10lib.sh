@@ -17,7 +17,8 @@ r10_topo() {
   ip addr add 10.0.0.2/24 dev rmnet_data0; ip link set rmnet_data0 up
   ip link add veth-rtr type veth peer name veth-lan
   ip link set veth-lan netns lan
-  ip link add bridge0 type bridge; ip link set dev bridge0 type bridge stp_state 0 forward_delay 0 2>/dev/null
+  # no 'ip link set ... type bridge <options>': 3.18's bridge netlink policy is too short for IFLA_BR_* (BUG in validate_nla)
+  ip link add bridge0 type bridge; echo 0 > /sys/class/net/bridge0/bridge/forward_delay
   ip link set veth-rtr master bridge0; ip link set veth-rtr up
   ip addr add 10.1.0.1/24 dev bridge0; ip link set bridge0 up
   ip netns exec lan ip addr add 10.1.0.2/24 dev veth-lan; ip netns exec lan ip link set veth-lan up
