@@ -31,7 +31,7 @@ jobs:
       - name: Runner tools
         run: |
           for i in 1 2 3; do sudo apt-get update -qq && break; sleep 20; done
-          for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends qemu-system-arm e2fsprogs && break; sleep 20; done
+          for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends qemu-system-arm ipxe-qemu e2fsprogs && break; sleep 20; done
       - uses: actions/cache/restore@v4
         with:
           path: rootfs-base.tar
