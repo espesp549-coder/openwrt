@@ -11,10 +11,11 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `overlay/` | Replacements for Go's own files: 32-bit Poly1305, X25519, P-256; sysmon wakes every 1 ms, not 20 us |
 | `build.sh` | Downloads the official source, applies both patches and the overlay, builds `./xray`. `./build.sh test` runs the tests first |
 | `README.md` | Description, measurements, all switches (Arabic) |
+| `UI-GUIDE.md` | For whoever builds the panel: every change explained, all switches, the statistics file (Arabic) |
 | `bench/` | The simulators and measuring scripts |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `47495dcba2bb1efb31a81381e54fdec507acc4b5ed5e5ddbde153ebb4e121494`.
+Go 1.24.7. The result must have sha256 `12e50fdfee427fcb4d4489289440d4b68fcf1c551b8579f8e4f8fa9c4449dd5c`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -33,6 +34,9 @@ Go 1.24.7. The result must have sha256 `47495dcba2bb1efb31a81381e54fdec507acc4b5
 - Download: limited with `SO_RCVBUF`. Upload: the copy waits on `TIOCOUTQ`; `SO_SNDBUF` does not hold splice back.
 - A long trip at a low rate is either a slower link or a longer way, and these look the same. A short drain (about half
   a second of small windows) tells them apart. Guessing without the drain made a varying link much worse.
+
+- Without a round trip sample for 5 s (`XRAY_PREWARM=0`, a pool that gave up) all limits are lifted; before this rule a
+  longer way left the download at 7 of 39 Mbit/s for good.
 
 ## Measured (simulation only, never run on the real device)
 Virtual machine with an ARM 3.16 kernel, RTT 50 ms, 40/15 Mbit, httpupgrade, before -> after:

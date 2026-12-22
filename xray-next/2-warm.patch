@@ -770,10 +770,10 @@ index 77be4c2..042d722 100644
  				}
 diff --git a/proxy/vless/outbound/pace.go b/proxy/vless/outbound/pace.go
 new file mode 100644
-index 0000000..cc519f4
+index 0000000..488c4be
 --- /dev/null
 +++ b/proxy/vless/outbound/pace.go
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,422 @@
 +package outbound
 +
 +import (
@@ -826,6 +826,7 @@ index 0000000..cc519f4
 +	paceMinWin   = 32 << 10
 +	paceMaxWin   = 4 << 20
 +	paceProbe    = 1200 * time.Millisecond // no handshake for so long: make one
++	paceBlind    = 5 * time.Second         // no handshake for so long: no limits
 +	paceDrain    = 2 * time.Minute         // between checks of the base
 +	paceDrainMin = 8 * time.Second         // the first one after somebody else's delay was found
 +)
@@ -1055,10 +1056,13 @@ index 0000000..cc519f4
 +	if s.judge && (now.Before(s.settled) || s.seen > 0) {
 +		probe = nil // not yet, or already answered
 +	}
-+	if s.win > 0 && rate < paceMinRate {
++	// Without handshakes to learn from (XRAY_PREWARM=0, a pool that has given
++	// up) nobody would notice that the way has become longer.
++	blind := now.Sub(p.rttAt) > paceBlind
++	if s.win > 0 && (rate < paceMinRate || blind) {
 +		s.releaseLocked()
 +	}
-+	if p.base > 0 && rate >= paceMinRate && bulk > 0 {
++	if p.base > 0 && rate >= paceMinRate && bulk > 0 && !blind {
 +		s.checkLocked(now, rate)
 +		draining = now.Before(s.drainTo)
 +		base, reserve := p.base+s.extra, p.reserve()
@@ -1194,10 +1198,10 @@ index 0000000..cc519f4
 +}
 diff --git a/proxy/vless/outbound/pace_test.go b/proxy/vless/outbound/pace_test.go
 new file mode 100644
-index 0000000..b4fa1f3
+index 0000000..f33fb65
 --- /dev/null
 +++ b/proxy/vless/outbound/pace_test.go
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,198 @@
 +//go:build linux
 +
 +package outbound
@@ -1375,6 +1379,25 @@ index 0000000..b4fa1f3
 +	wg.Wait()
 +	if len(p.up.flows)+len(p.down.flows) != 0 {
 +		t.Fatal("flows left")
++	}
++}
++
++// Nobody measures the trip any more: the limits must go.
++func TestPaceBlind(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	f := s.fs[0]
++	if f.win.Load() == 0 {
++		t.Fatal("no limit")
++	}
++	for range 60 {
++		s.now = s.now.Add(101 * time.Millisecond)
++		f.n.Store(200 << 10)
++		s.p.down.tick(s.now)
++	}
++	if f.win.Load() != 0 || s.p.down.win != 0 {
++		t.Fatal("limit kept")
 +	}
 +}
 diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
