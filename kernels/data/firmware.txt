@@ -1,3 +1,35 @@
-curl: (6) Could not resolve host: res
-curl: (6) Could not resolve host: res
-curl: (6) Could not resolve host: res
+8e7fc8a0ec90ad984c016e354dbd37b19275980c07987c875defa6c124a219f8  fw/1-MR1100EUS_V12.06.11.00_00.zip
+5aaaec6cb686a46bf7172f240c7324a55498ad46f53b6b619724da23b925d6cf  fw/2-MR1100NAS_V12.06.11.00_00.zip
+e1c722633b9b3549c803f979d08523043ce0352dd97bd6de0debf71b11c813e1  fw/3-MR1100-100NAS_23113828_NTG9x50C_12.05.05.00_00_GenericNA_01.02.secc.spk
+8de474526813dfaed152785a44d2db00fe662ffdc5fe739ffc261b45e56f62aa  fw/4-MR1100-100EUS_23113509_NTG9x50C_12.06.03.00_00_Generic_05.01.secc.spk
+e5c480a2deba4081993b0d46c4ed4f335ca86ac9d948e2b9fa79143e50f76f63  fw/5-MR1100-1TLAUS_23113199_NTG9x50C_12.06.02.00_00_TELSTRA_04.04.secc.spk
+== 5-MR1100-1TLAUS_23113199_NTG9x50C_12.06.02.00_00_TELSTRA_04.04.secc.spk 108314235 bytes, mod 16 = 11
+  entropy per MB: min 7.68144 max 7.99986 (random data: 7.9998)
+  repeated 16-byte blocks: [('a7c9c9bcbf53914ffbb180b0c366db17', 160), ('b0d2281b1eb2f0ae5a10df0f22c53a76', 160), ('f517d6c9cc609e5c08be8dbdd073e824', 159), ('43b8cd9aafdacba3ffd099e28a2dd2f2', 158)]
+  b'ANDROID!': 0  b'UBI#': 0  b'hsqs': 0  b'Linux version': 0  b'SPKG': 0  b'BOOT': 0  b'APPS': 0  b'9X50': 0  b'NTG9X50C': 0  b'\xd0\r\xfe\xed': 0  b'-----BEGIN': 0  b'Salted__': 0  b'PK\x03\x04': 0
+  head 42b0a00840a0c4245683fc8592a3dd8080404c21519bfdc5cdff2ed3660b8f6e580987340c5b7969885300b8abd8b20480404c21519bfdc5cdff2ed3660b8f6e 
+  tail e76d28bcd393e5cbd61ff8ca7e876ec3071735747704f29205d7d28d9a14ba00da9127e0a39c8af6b53ac4ed906d21f4335f5eb516dd5485c04801851107259f
+== MR1100-100NAS_23113828_NTG9x50C_12.06.11.00_00_GenericNA_05.03.secc.spk 108714238 bytes, mod 16 = 14
+  entropy per MB: min 7.68140 max 7.99986 (random data: 7.9998)
+  repeated 16-byte blocks: [('c366db1743b8cd9aafdacba3ffd099e2', 161), ('22c53a76a2172cf90e392a025e2ff841', 160), ('0bae53732d4f8c7f82165412be744373', 158), ('ae51f616d0f2cdc0c3579553ffb584b4', 158)]
+  b'ANDROID!': 0  b'UBI#': 0  b'hsqs': 0  b'Linux version': 0  b'SPKG': 0  b'BOOT': 0  b'APPS': 0  b'9X50': 0  b'NTG9X50C': 0  b'\xd0\r\xfe\xed': 0  b'-----BEGIN': 0  b'Salted__': 0  b'PK\x03\x04': 0
+  head 42b0a00840a0c4245683fc8592a3dd8080404c21519bfdc5cdff2ed3660b8f6e580987340c5b7969885300b8abd8b20480404c21519bfdc5cdff2ed3660b8f6e 
+  tail 49e01554622064d30813000b47c8b19e1aed2619f3e100def421f019dfbbf15abfebd2d37fa5630fc794c4d77aef2b57cce1aec3eedfb713e4adf69e41e606c0
+== 4-MR1100-100EUS_23113509_NTG9x50C_12.06.03.00_00_Generic_05.01.secc.spk 109407267 bytes, mod 16 = 3
+  entropy per MB: min 7.68159 max 7.99985 (random data: 7.9998)
+  repeated 16-byte blocks: [('cea79a9d316f2dd98f5e8ea144b9f521', 225), ('2d85787b0f4d0bb76d3c6c7f2297d3ff', 224), ('8addd0d367a5630fc594c4d77aef2b57', 224), ('96ab788db8a981ddae77c0680bb0d08a', 223)]
+  b'ANDROID!': 0  b'UBI#': 0  b'hsqs': 0  b'Linux version': 0  b'SPKG': 0  b'BOOT': 0  b'APPS': 0  b'9X50': 0  b'NTG9X50C': 0  b'\xd0\r\xfe\xed': 0  b'-----BEGIN': 0  b'Salted__': 0  b'PK\x03\x04': 0
+  head 42b0a00840a0c4245683fc8592a3dd8080404c21519bfdc5cdff2ed3660b8f6eac8d7aee1b9df30f1ae80313a740624f80404c21519bfdc5cdff2ed3660b8f6e 
+  tail 8a0e3a63d67df450b48ebabd9ed2ae03a19fa4e939b8b309654330f63e5a0853963ebf9ad4016da81750e3742825bea406060e2839420c7d6d2a5396dc759a53
+== 3-MR1100-100NAS_23113828_NTG9x50C_12.05.05.00_00_GenericNA_01.02.secc.spk 108032736 bytes, mod 16 = 0
+  entropy per MB: min 7.68147 max 7.99986 (random data: 7.9998)
+  repeated 16-byte blocks: [('66db1743b8cd9aafdacba3ffd099e28a', 163), ('c53a76a2172cf90e392a025e2ff841e9', 162), ('ae53732d4f8c7f82165412be74437386', 161), ('73e82450c5daa7bce7d8b00cdda6ef97', 160)]
+  b'ANDROID!': 0  b'UBI#': 0  b'hsqs': 0  b'Linux version': 0  b'SPKG': 0  b'BOOT': 0  b'APPS': 0  b'9X50': 0  b'NTG9X50C': 0  b'\xd0\r\xfe\xed': 0  b'-----BEGIN': 0  b'Salted__': 0  b'PK\x03\x04': 0
+  head a925c747e87d3bd21b6ce49c35b5ddfb80404c21519bfdc5cdff2ed3660b8f6ed795c19c4cd1be57dc0d524aa5e6cd6a80404c21519bfdc5cdff2ed3660b8f6e 
+  tail feadd6913ffd219ed550c3b600857423d9a8e9dcbcacfd9bb7ec8fd61ae4ae99f885a4a9257b39e5996a9aad50c5012da2b78499c4b58de9ba83cc7417bcdc96
+== MR1100-100EUS_23113509_NTG9x50C_12.06.11.00_00_Generic_10.03.secc.spk 109504651 bytes, mod 16 = 11
+  entropy per MB: min 7.68163 max 7.99986 (random data: 7.9998)
+  repeated 16-byte blocks: [('43b8cd9aafdacba3ffd099e28a2dd2f2', 162), ('2d4f8c7f82165412be74437386299eda', 159), ('b0d2281b1eb2f0ae5a10df0f22c53a76', 159), ('a2172cf90e392a025e2ff841e98c3151', 159)]
+  b'ANDROID!': 0  b'UBI#': 0  b'hsqs': 0  b'Linux version': 0  b'SPKG': 0  b'BOOT': 0  b'APPS': 0  b'9X50': 0  b'NTG9X50C': 0  b'\xd0\r\xfe\xed': 0  b'-----BEGIN': 0  b'Salted__': 0  b'PK\x03\x04': 0
+  head 42b0a00840a0c4245683fc8592a3dd8080404c21519bfdc5cdff2ed3660b8f6ee2c9a6aceecbdc3ac9aeb696f1cf731180404c21519bfdc5cdff2ed3660b8f6e 
+  tail a489d1693a8919d03df45488d2bde27401f209ea0b037d8301c41ec3e14266abf9545f55f8315830dc5b595f73784ab3f213f32f63807b44cac9f7a9d595490b
