@@ -1,0 +1,117 @@
+name: gpl-2020
+
+# Finds Netgear's GPL source for the MR1100 (12.06.11.00 and 12.06.03.00), downloads it on the runner,
+# and compares the two Linux kernel trees. Read only: no router, no module build, nothing committed.
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "GPL links (empty = find them on Netgear's pages)"
+        default: ""
+        required: false
+      new:
+        description: "new firmware version"
+        default: "12.06.11.00"
+      old:
+        description: "old firmware version"
+        default: "12.06.03.00"
+
+permissions:
+  contents: read
+
+jobs:
+  gpl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+      - name: Find, download, extract, compare
+        env:
+          URLS: ${{ inputs.urls }}
+          NEW: ${{ inputs.new }}
+          OLD: ${{ inputs.old }}
+        run: |
+          set -u
+          mkdir -p dl x out
+          sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq p7zip-full >/dev/null 2>&1 || true
+          {
+          echo "== 1. links"
+          if [ -z "$URLS" ]; then
+            for p in https://kb.netgear.com/2649/NETGEAR-Open-Source-Code-for-Programmers-GPL \
+                     https://www.netgear.com/support/product/mr1100/ \
+                     https://www.netgear.com/support/product/MR1100.aspx \
+                     https://kb.netgear.com/000061731 https://kb.netgear.com/000061730; do
+              code=$(curl -sSL --max-time 120 -A "Mozilla/5.0" -o page.html -w '%{http_code}' "$p" || echo fail)
+              echo "page $p -> $code $(wc -c < page.html 2>/dev/null) bytes"
+              grep -oiE '(https?:)?//[a-z0-9.]*netgear\.com/[^"'"'"' <>]*' page.html 2>/dev/null | grep -iE 'gpl' | grep -iE 'mr1100|nighthawk.?m1|9x50' >> links.txt || true
+            done
+            sed -i 's#^//#https://#' links.txt 2>/dev/null || true
+            sort -u links.txt -o links.txt 2>/dev/null || true
+          else
+            for u in $URLS; do echo "$u"; done > links.txt
+          fi
+          echo "candidate GPL links:"; cat links.txt 2>/dev/null || echo "(none)"
+          pick() { grep -iE "$(echo "$1" | sed 's/\./[._]/g')" links.txt 2>/dev/null | head -1; }
+          for v in NEW OLD; do
+            ver=$(eval echo \$$v); u=$(pick "$ver")
+            echo "$v $ver -> ${u:-NOT FOUND}"
+            [ -n "$u" ] || continue
+            mkdir -p dl/$v
+            curl -fSL --retry 3 --max-time 5400 -A "Mozilla/5.0" -o "dl/$v/$(basename "${u%%\?*}")" "$u" 2>&1 | tail -2 || echo "DOWNLOAD FAILED: $u"
+            ls -l dl/$v; sha256sum dl/$v/* 2>/dev/null
+          done
+          echo "== 2. extract"
+          for v in NEW OLD; do
+            [ -d dl/$v ] || continue
+            mkdir -p x/$v
+            for a in dl/$v/*; do
+              case "$a" in *.zip|*.7z) 7z x -y -o"x/$v" "$a" >/dev/null ;; *) tar -xf "$a" -C "x/$v" 2>/dev/null || 7z x -y -o"x/$v" "$a" >/dev/null ;; esac
+              rm -f "$a"
+            done
+            for round in 1 2 3; do
+              find x/$v -type f \( -name '*.tar' -o -name '*.tgz' -o -name '*.tar.gz' -o -name '*.tar.bz2' -o -name '*.tbz2' -o -name '*.tar.xz' -o -name '*.zip' -o -name '*.7z' \) -size +1M | while read -r a; do
+                d="${a%.*}.d"; mkdir -p "$d"
+                case "$a" in *.zip|*.7z) 7z x -y -o"$d" "$a" >/dev/null 2>&1 ;; *) tar -xf "$a" -C "$d" 2>/dev/null ;; esac && rm -f "$a"
+              done
+            done
+            echo "$v: $(du -sh x/$v | cut -f1), disk free $(df -h / | tail -1 | awk '{print $4}')"
+            find x/$v -maxdepth 3 | head -30
+          done
+          echo "== 3. kernel trees (Makefile 3.18.31)"
+          for v in NEW OLD; do
+            : > out/tree_$v.txt
+            find x/$v -name Makefile -size -8k 2>/dev/null | while read -r m; do
+              head -4 "$m" | tr '\n' ' ' | grep -q 'VERSION = 3 PATCHLEVEL = 18 SUBLEVEL = 31' && [ -d "$(dirname "$m")/arch/arm" ] && dirname "$m" >> out/tree_$v.txt
+            done
+            echo "$v trees:"; cat out/tree_$v.txt
+            find x/$v \( -name '*defconfig*' -o -name '.config' -o -name '*.config' \) -type f 2>/dev/null | xargs -r grep -l -iE 'CONFIG_ARCH_MDM9650|mdm9650' 2>/dev/null | head -20 > out/configs_$v.txt
+            echo "$v configs mentioning mdm9650:"; cat out/configs_$v.txt
+          done
+          echo "== 4. compare"
+          N=$(head -1 out/tree_NEW.txt 2>/dev/null); O=$(head -1 out/tree_OLD.txt 2>/dev/null)
+          if [ -n "$N" ] && [ -n "$O" ]; then
+            diff -ruN --exclude=.git --exclude='*.o' --exclude='*.cmd' "$O" "$N" > out/kernel.diff
+            echo "kernel diff: $(wc -l < out/kernel.diff) lines"
+            grep -E '^diff -ruN' out/kernel.diff | awk '{print $NF}' | sed "s#^$N/##" > out/changed_files.txt
+            echo "changed files: $(wc -l < out/changed_files.txt)"; head -80 out/changed_files.txt
+            gzip -9 out/kernel.diff
+            for c in $(cat out/configs_NEW.txt); do
+              b=$(basename "$c"); o=$(grep "/$b\$" out/configs_OLD.txt | head -1)
+              [ -n "$o" ] && { echo "-- config $b"; diff -u "$o" "$c" | grep -E '^[-+]CONFIG|^[-+]# CONFIG' | head -60; } >> out/config.diff
+            done
+            echo "config differences:"; cat out/config.diff 2>/dev/null || echo "(none or no matching config names)"
+          else
+            echo "cannot compare: NEW tree=[${N:-none}] OLD tree=[${O:-none}]"
+          fi
+          echo done
+          } 2>&1 | tee out/log.txt
+          cp links.txt out/ 2>/dev/null || true
+          { echo '```'; tail -60 out/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpl-2020
+          path: out/
