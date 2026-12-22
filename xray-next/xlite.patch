@@ -435,10 +435,10 @@ index 02dcbfb..4612722 100644
  			accumulatedError = append(accumulatedError, err)
 diff --git a/common/zsplice/copy_linux.go b/common/zsplice/copy_linux.go
 new file mode 100644
-index 0000000..0e004ec
+index 0000000..1276e02
 --- /dev/null
 +++ b/common/zsplice/copy_linux.go
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,423 @@
 +package zsplice
 +
 +import (
@@ -447,6 +447,7 @@ index 0000000..0e004ec
 +	"net"
 +	"os"
 +	"runtime"
++	"strconv"
 +	"sync"
 +	"syscall"
 +	"time"
@@ -670,6 +671,7 @@ index 0000000..0e004ec
 +// batched (SO_RCVLOWAT plus a read deadline): fewer wake-ups for the same
 +// bytes. The first small round ends it, so a page never waits for a batch.
 +func (c *lean) adapt(n int) {
++	stats[c.dir].Rounds.Add(1)
 +	c.total += int64(n)
 +	if c.total >= keepAfter {
 +		c.keepPipe = true
@@ -689,6 +691,7 @@ index 0000000..0e004ec
 +		if c.batching && c.wait == 0 {
 +			c.stopBatching()
 +			c.stops++
++			stats[c.dir].Slow.Add(1)
 +			return
 +		}
 +	}
@@ -709,10 +712,11 @@ index 0000000..0e004ec
 +		}
 +		return
 +	}
-+	stats[c.dir].Rounds.Add(1)
++	stats[c.dir].Batched.Add(1)
 +	if n < bigRound {
 +		c.stopBatching()
 +		c.stops++
++		stats[c.dir].Thin.Add(1)
 +	}
 +}
 +
@@ -852,24 +856,25 @@ index 0000000..0e004ec
 +	}
 +}
 +
-+type sideErr struct {
-+	side string
-+	err  error
++func errnoName(no syscall.Errno) string {
++	if s := unix.ErrnoName(no); s != "" {
++		return s
++	}
++	return "errno" + strconv.Itoa(int(no))
 +}
-+
-+func (e *sideErr) Error() string { return e.side + ": " + e.err.Error() }
-+func (e *sideErr) Unwrap() error { return e.err }
 diff --git a/common/zsplice/copy_other.go b/common/zsplice/copy_other.go
 new file mode 100644
-index 0000000..4f6094d
+index 0000000..907fead
 --- /dev/null
 +++ b/common/zsplice/copy_other.go
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,18 @@
 +//go:build !linux
 +
 +package zsplice
 +
 +import (
++	"syscall"
++
 +	"io"
 +	"net"
 +)
@@ -879,9 +884,11 @@ index 0000000..4f6094d
 +	count(n)
 +	return err
 +}
++
++func errnoName(no syscall.Errno) string { return no.Error() }
 diff --git a/common/zsplice/copy_test.go b/common/zsplice/copy_test.go
 new file mode 100644
-index 0000000..6a85c55
+index 0000000..98087cd
 --- /dev/null
 +++ b/common/zsplice/copy_test.go
 @@ -0,0 +1,77 @@
@@ -960,20 +967,176 @@ index 0000000..6a85c55
 +	if counted != int64(total) {
 +		t.Fatalf("counted %d of %d", counted, total)
 +	}
-+	t.Log("batches", stats[Down].Batches.Load(), "rounds", stats[Down].Rounds.Load(), "late", stats[Down].Late.Load())
++	t.Log("batches", stats[Down].Batches.Load(), "rounds", stats[Down].Batched.Load(), "late", stats[Down].Late.Load())
++}
+diff --git a/common/zsplice/report.go b/common/zsplice/report.go
+new file mode 100644
+index 0000000..ea19589
+--- /dev/null
++++ b/common/zsplice/report.go
+@@ -0,0 +1,149 @@
++package zsplice
++
++import (
++	"context"
++	"errors"
++	"io"
++	"os"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"time"
++
++	xerrors "github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/platform"
++)
++
++// reporter keeps the counters in a small file. XRAY_SPLICE_STAT is its path
++// (default /tmp/xray-splice.stat, off = no file); XRAY_SPLICE_STAT_LOG is how
++// many seconds lie between two lines in the log (default 300, 0 = none).
++//
++// It wakes up only while there is something to report: a router without traffic
++// stays asleep.
++type reporter struct {
++	path     string
++	logEvery time.Duration
++
++	mu      sync.Mutex
++	armed   bool
++	timer   *time.Timer
++	wait    time.Duration
++	last    string
++	logged  string
++	logTime time.Time
++
++	errMu sync.Mutex
++	errs  [2]map[string]uint64
++}
++
++const (
++	reportEvery = 2 * time.Second
++	reportSlow  = time.Minute
++)
++
++var report = newReporter()
++
++func newReporter() *reporter {
++	r := &reporter{logTime: time.Now()}
++	r.path = platform.NewEnvFlag("xray.splice.stat").GetValue(func() string { return "/tmp/xray-splice.stat" })
++	if r.path == "off" || r.path == "0" {
++		r.path = ""
++	}
++	r.logEvery = time.Duration(EnvInt("xray.splice.stat.log", 300, 0, 1<<20)) * time.Second
++	return r
++}
++
++// touch asks for a report soon.
++func (r *reporter) touch() {
++	if r.path == "" && r.logEvery == 0 {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.armed && r.wait == reportEvery {
++		return
++	}
++	r.armLocked(reportEvery)
++}
++
++func (r *reporter) armLocked(d time.Duration) {
++	r.armed, r.wait = true, d
++	if r.timer == nil {
++		r.timer = time.AfterFunc(d, r.run)
++	} else {
++		r.timer.Reset(d)
++	}
++}
++
++func (r *reporter) run() {
++	line := Line()
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if line == r.last {
++		// nothing has moved: look less and less often, and not at all without
++		// open connections (the next one calls touch)
++		if stats[Down].Active.Load()+stats[Up].Active.Load() > 0 {
++			r.armLocked(min(2*r.wait, reportSlow))
++		} else {
++			r.armed = false
++		}
++		return
++	}
++	r.last = line
++	now := time.Now()
++	if r.path != "" {
++		tmp := r.path + ".tmp"
++		if os.WriteFile(tmp, []byte(now.Format(time.RFC3339)+" "+line+"\n"), 0o644) == nil {
++			os.Rename(tmp, r.path)
++		}
++	}
++	if r.logEvery > 0 && now.Sub(r.logTime) >= r.logEvery && line != r.logged {
++		r.logTime, r.logged = now, line
++		xerrors.LogInfo(context.Background(), "splice stats: ", line)
++	}
++	r.armLocked(reportEvery)
++}
++
++func (r *reporter) countErr(d Dir, err error) {
++	k := errKind(err)
++	r.errMu.Lock()
++	defer r.errMu.Unlock()
++	if r.errs[d] == nil {
++		r.errs[d] = map[string]uint64{}
++	}
++	r.errs[d][k]++
++}
++
++func (r *reporter) errLine(d Dir) string {
++	r.errMu.Lock()
++	defer r.errMu.Unlock()
++	if len(r.errs[d]) == 0 {
++		return ""
++	}
++	var all []string
++	for k, n := range r.errs[d] {
++		all = append(all, k+"="+strconv.FormatUint(n, 10))
++	}
++	slices.Sort(all)
++	return "(" + strings.Join(all, " ") + ")"
++}
++
++func errKind(err error) string {
++	side := "?"
++	var s *sideErr
++	if errors.As(err, &s) {
++		side = s.side
++	}
++	var no syscall.Errno
++	switch {
++	case errors.As(err, &no):
++		return side + ":" + errnoName(no)
++	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
++		return side + ":EOF"
++	case errors.Is(err, os.ErrDeadlineExceeded):
++		return side + ":deadline"
++	}
++	return side + ":other"
 +}
 diff --git a/common/zsplice/stat.go b/common/zsplice/stat.go
 new file mode 100644
-index 0000000..677e1b2
+index 0000000..dc7a51a
 --- /dev/null
 +++ b/common/zsplice/stat.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,147 @@
 +// Package zsplice moves bytes between two TCP sockets inside the kernel.
 +package zsplice
 +
 +import (
 +	"fmt"
 +	"strconv"
++	"strings"
 +	"sync/atomic"
 +	"time"
 +
@@ -988,27 +1151,96 @@ index 0000000..677e1b2
 +	Up              // device -> server
 +)
 +
++// Kind is the transport a spliced direction runs over.
++type Kind int
++
++const (
++	Raw Kind = iota
++	Header
++	Upgrade
++)
++
++// Why a connection keeps the normal copy path.
++const (
++	WhyOff = iota
++	WhyInbound
++	WhyChain
++	WhyTransport
++	WhyEarly
++	WhyHeader
++)
++
++var whyNames = [...]string{"off", "inbound", "chain", "transport", "early", "header"}
++
 +type dirStat struct {
-+	Conns, Bytes, Declined        atomic.Uint64
-+	Batches, Rounds, Late, Urgent atomic.Uint64
++	Conns                         [3]atomic.Uint64
++	Active                        atomic.Int64
++	Bytes                         atomic.Uint64
++	Batches, Thin, Slow           atomic.Uint64
++	Rounds, Batched, Late, Urgent atomic.Uint64
++	Closed, Errors                atomic.Uint64
++	Why                           [len(whyNames)]atomic.Uint64
 +}
 +
 +var stats [2]dirStat
 +
-+// Started counts one spliced direction.
-+func Started(d Dir) { stats[d].Conns.Add(1) }
++// Started counts one spliced direction; call the result with how it ended.
++func Started(d Dir, k Kind) func(error) {
++	s := &stats[d]
++	s.Conns[k].Add(1)
++	s.Active.Add(1)
++	report.touch()
++	return func(err error) {
++		s.Active.Add(-1)
++		if err == nil {
++			s.Closed.Add(1)
++		} else {
++			s.Errors.Add(1)
++			report.countErr(d, err)
++		}
++		report.touch()
++	}
++}
 +
 +// Declined counts a connection that keeps the normal copy path.
-+func Declined(d Dir) { stats[d].Declined.Add(1) }
-+
-+// Line is a one-line summary for tests and the debug log.
-+func Line() string {
-+	f := func(s *dirStat) string {
-+		return fmt.Sprintf("conns=%d bytes=%d declined=%d batches=%d rounds=%d late=%d urgent=%d",
-+			s.Conns.Load(), s.Bytes.Load(), s.Declined.Load(), s.Batches.Load(), s.Rounds.Load(), s.Late.Load(), s.Urgent.Load())
-+	}
-+	return "down[" + f(&stats[Down]) + "] up[" + f(&stats[Up]) + "]"
++func Declined(d Dir, why int) {
++	stats[d].Why[why].Add(1)
++	report.touch()
 +}
++
++// Line is what the stat file holds.
++func Line() string {
++	var b strings.Builder
++	for d, name := range [...]string{"down", "up"} {
++		s := &stats[d]
++		if d > 0 {
++			b.WriteString(" | ")
++		}
++		raw, hdr, hu := s.Conns[Raw].Load(), s.Conns[Header].Load(), s.Conns[Upgrade].Load()
++		fmt.Fprintf(&b, "%s spliced=%d(raw=%d hdr=%d hu=%d) active=%d bytes=%d batched=%d(thin=%d slow=%d) rounds=%d/%d flushes=%d urgent=%d closed=%d errors=%d%s declined:",
++			name, raw+hdr+hu, raw, hdr, hu, s.Active.Load(), s.Bytes.Load(), s.Batches.Load(), s.Thin.Load(), s.Slow.Load(),
++			s.Batched.Load(), s.Rounds.Load(), s.Late.Load(), s.Urgent.Load(), s.Closed.Load(), s.Errors.Load(), report.errLine(Dir(d)))
++		for i := range s.Why {
++			fmt.Fprintf(&b, " %s=%d", whyNames[i], s.Why[i].Load())
++		}
++	}
++	if !leanOn {
++		b.WriteString(" | loop=classic")
++	} else if b.WriteString(" | loop=lean"); batchOn {
++		fmt.Fprintf(&b, " batch=%dK/%dus", batchBytes/1024, batchWait.Microseconds())
++	} else {
++		b.WriteString(" batch=off")
++	}
++	return b.String()
++}
++
++type sideErr struct {
++	side string
++	err  error
++}
++
++func (e *sideErr) Error() string { return e.side + ": " + e.err.Error() }
++func (e *sideErr) Unwrap() error { return e.err }
 +
 +// EnvOff reports whether a setting is switched off in the environment.
 +func EnvOff(name string) bool {
@@ -6817,12 +7049,65 @@ index 1f9d5ae..eafa24b 100644
  			return errors.New("failed to process request").Base(err)
  		}
  
+diff --git a/proxy/socks/server.go b/proxy/socks/server.go
+index 8a159fa..d3dd6d6 100644
+--- a/proxy/socks/server.go
++++ b/proxy/socks/server.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/xtls/xray-core/features/policy"
+ 	"github.com/xtls/xray-core/features/routing"
+ 	"github.com/xtls/xray-core/proxy/http"
++	"github.com/xtls/xray-core/proxy/uplink"
+ 	"github.com/xtls/xray-core/transport/internet/stat"
+ 	"github.com/xtls/xray-core/transport/internet/udp"
+ )
+@@ -174,7 +175,7 @@ func (*Server) handleUDP(c io.Reader) error {
+ 	return common.Error2(io.Copy(buf.DiscardBytes, c))
+ }
+ 
+-func (s *Server) transport(ctx context.Context, reader io.Reader, writer io.Writer, dest net.Destination, dispatcher routing.Dispatcher, inbound *session.Inbound) error {
++func (s *Server) transport(ctx context.Context, reader io.Reader, conn net.Conn, dest net.Destination, dispatcher routing.Dispatcher, inbound *session.Inbound) error {
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	timer := signal.CancelAfterInactivity(ctx, cancel, s.policy().Timeouts.ConnectionIdle)
+ 
+@@ -184,6 +185,10 @@ func (s *Server) transport(ctx context.Context, reader io.Reader, writer io.Writ
+ 
+ 	plcy := s.policy()
+ 	ctx = policy.ContextWithBufferPolicy(ctx, plcy.Buffer)
++	if inbound != nil {
++		inbound.CanSpliceCopy = 1 // the SOCKS reply has been sent
++	}
++	ctx, handoff := uplink.NewContext(ctx)
+ 	link, err := dispatcher.Dispatch(ctx, dest)
+ 	if err != nil {
+ 		return err
+@@ -191,7 +196,7 @@ func (s *Server) transport(ctx context.Context, reader io.Reader, writer io.Writ
+ 
+ 	requestDone := func() error {
+ 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)
+-		if err := buf.Copy(buf.NewReader(reader), link.Writer, buf.UpdateActivity(timer)); err != nil {
++		if err := handoff.Copy(ctx, conn, buf.NewReader(reader), link.Writer, timer); err != nil {
+ 			return errors.New("failed to transport all TCP request").Base(err)
+ 		}
+ 
+@@ -199,10 +204,9 @@ func (s *Server) transport(ctx context.Context, reader io.Reader, writer io.Writ
+ 	}
+ 
+ 	responseDone := func() error {
+-		inbound.CanSpliceCopy = 1
+ 		defer timer.SetTimeout(plcy.Timeouts.UplinkOnly)
+ 
+-		v2writer := buf.NewWriter(writer)
++		v2writer := buf.NewWriter(conn)
+ 		if err := buf.Copy(link.Reader, v2writer, buf.UpdateActivity(timer)); err != nil {
+ 			return errors.New("failed to transport all TCP response").Base(err)
+ 		}
 diff --git a/proxy/uplink/uplink.go b/proxy/uplink/uplink.go
 new file mode 100644
-index 0000000..d208d4b
+index 0000000..8ada340
 --- /dev/null
 +++ b/proxy/uplink/uplink.go
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,193 @@
 +// Package uplink lets the outbound hand its server socket to the inbound, so
 +// that the inbound can splice the device's bytes straight into it.
 +//
@@ -6851,7 +7136,8 @@ index 0000000..d208d4b
 +	"github.com/xtls/xray-core/transport/internet/stat"
 +)
 +
-+var enabled = !zsplice.EnvOff("xray.vless.splice") && !zsplice.EnvOff("xray.splice.uplink")
++// XRAY_UPLINK_SPLICE=off turns the uplink off, XRAY_SPLICE_PLAIN=off both ways.
++var enabled = !zsplice.EnvOff("xray.splice.plain") && !zsplice.EnvOff("xray.uplink.splice")
 +
 +type key struct{}
 +
@@ -6862,6 +7148,7 @@ index 0000000..d208d4b
 +	dst     *net.TCPConn
 +	counter stats.Counter
 +	timer   *signal.ActivityTimer
++	kind    zsplice.Kind
 +
 +	drained  chan struct{} // the outbound has sent everything that was in the link
 +	outbound chan struct{} // the outbound copy loop has ended
@@ -6888,12 +7175,12 @@ index 0000000..d208d4b
 +	inbound := session.InboundFromContext(ctx)
 +	outbounds := session.OutboundsFromContext(ctx)
 +	if inbound == nil || inbound.CanSpliceCopy != 1 || len(outbounds) == 0 {
-+		zsplice.Declined(zsplice.Up)
++		zsplice.Declined(zsplice.Up, zsplice.WhyInbound)
 +		return nil
 +	}
 +	for _, ob := range outbounds[:len(outbounds)-1] {
 +		if ob.CanSpliceCopy != 1 {
-+			zsplice.Declined(zsplice.Up)
++			zsplice.Declined(zsplice.Up, zsplice.WhyChain)
 +			return nil
 +		}
 +	}
@@ -6902,21 +7189,21 @@ index 0000000..d208d4b
 +	}
 +	if hc, ok := conn.(*httpheader.Conn); ok {
 +		if !hc.HeaderSent() {
-+			zsplice.Declined(zsplice.Up)
++			zsplice.Declined(zsplice.Up, zsplice.WhyHeader)
 +			return nil
 +		}
-+		conn = hc.Conn
++		conn, h.kind = hc.Conn, zsplice.Header
 +	}
 +	if rf, ok := conn.(*httpupgrade.ConnRF); ok {
 +		if !rf.Upgraded() {
-+			zsplice.Declined(zsplice.Up)
++			zsplice.Declined(zsplice.Up, zsplice.WhyEarly)
 +			return nil
 +		}
-+		conn = rf.Conn
++		conn, h.kind = rf.Conn, zsplice.Upgrade
 +	}
 +	tc, ok := conn.(*net.TCPConn)
 +	if !ok {
-+		zsplice.Declined(zsplice.Up)
++		zsplice.Declined(zsplice.Up, zsplice.WhyTransport)
 +		return nil
 +	}
 +	h.dst, h.timer = tc, timer
@@ -6965,7 +7252,7 @@ index 0000000..d208d4b
 +	case <-ctx.Done():
 +		return ctx.Err()
 +	}
-+	zsplice.Started(zsplice.Up)
++	ended := zsplice.Started(zsplice.Up, h.kind)
 +	err = zsplice.Copy(zsplice.Up, src, h.dst, func(n int64) {
 +		if counter != nil {
 +			counter.Add(n)
@@ -6978,6 +7265,7 @@ index 0000000..d208d4b
 +			h.timer.Update()
 +		}
 +	})
++	ended(err)
 +	if err == nil && halfClose {
 +		h.dst.CloseWrite()
 +	}
@@ -6994,7 +7282,9 @@ index 0000000..d208d4b
 +	if h == nil {
 +		return buf.Copy(reader, link, buf.UpdateActivity(timer))
 +	}
-+	for !h.Offered() {
++	// what the inbound has read ahead of the splice must go through the link
++	ahead, _ := reader.(*buf.BufferedReader)
++	for !h.Offered() || ahead != nil && ahead.BufferedBytes() > 0 {
 +		mb, err := reader.ReadMultiBuffer()
 +		if !mb.IsEmpty() {
 +			timer.Update()
@@ -7085,10 +7375,10 @@ index e1a727e..68dce34 100644
  		if requestAddons.Flow == vless.XRV {
 diff --git a/proxy/vless/outbound/splice.go b/proxy/vless/outbound/splice.go
 new file mode 100644
-index 0000000..e882f23
+index 0000000..994c494
 --- /dev/null
 +++ b/proxy/vless/outbound/splice.go
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,127 @@
 +package outbound
 +
 +import (
@@ -7109,10 +7399,11 @@ index 0000000..e882f23
 +// Zero-copy downlink for plain VLESS over RAW TCP (with or without the HTTP
 +// header) and HTTPUpgrade, without TLS: after the response header the server
 +// sends the target's bytes unchanged. XRAY_VLESS_SPLICE=off turns it off.
-+var downlinkSpliceEnabled = !zsplice.EnvOff("xray.vless.splice")
++var downlinkSpliceEnabled = !zsplice.EnvOff("xray.splice.plain") && !zsplice.EnvOff("xray.vless.splice")
 +
 +type downlinkSplice struct {
 +	src, dst   *net.TCPConn
++	kind       zsplice.Kind
 +	pending    []byte // read together with the transport's header, not sent yet
 +	srcCounter stats.Counter
 +	dstCounter stats.Counter
@@ -7124,17 +7415,18 @@ index 0000000..e882f23
 +// has been read, from the goroutine that reads conn.
 +func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
 +	if !downlinkSpliceEnabled {
++		zsplice.Declined(zsplice.Down, zsplice.WhyOff)
 +		return nil
 +	}
 +	inbound := session.InboundFromContext(ctx)
 +	outbounds := session.OutboundsFromContext(ctx)
 +	if inbound == nil || inbound.Conn == nil || inbound.CanSpliceCopy != 1 || len(outbounds) == 0 {
-+		zsplice.Declined(zsplice.Down)
++		zsplice.Declined(zsplice.Down, zsplice.WhyInbound)
 +		return nil
 +	}
 +	for _, ob := range outbounds[:len(outbounds)-1] {
 +		if ob.CanSpliceCopy != 1 { // another proxy in the chain needs the bytes
-+			zsplice.Declined(zsplice.Down)
++			zsplice.Declined(zsplice.Down, zsplice.WhyChain)
 +			return nil
 +		}
 +	}
@@ -7144,11 +7436,11 @@ index 0000000..e882f23
 +	}
 +	header, _ := conn.(*httpheader.Conn)
 +	if header != nil {
-+		conn = header.Conn
++		conn, s.kind = header.Conn, zsplice.Header
 +	}
 +	upgrade, _ := conn.(*httpupgrade.ConnRF)
 +	if upgrade != nil {
-+		conn = upgrade.Conn
++		conn, s.kind = upgrade.Conn, zsplice.Upgrade
 +	}
 +	var client net.Conn = inbound.Conn
 +	if sc, ok := client.(*stat.CounterConnection); ok {
@@ -7158,7 +7450,7 @@ index 0000000..e882f23
 +	s.src, ok1 = conn.(*net.TCPConn)
 +	s.dst, ok2 = client.(*net.TCPConn)
 +	if !ok1 || !ok2 { // TLS, REALITY, another transport or a dialer proxy
-+		zsplice.Declined(zsplice.Down)
++		zsplice.Declined(zsplice.Down, zsplice.WhyTransport)
 +		return nil
 +	}
 +	if header != nil {
@@ -7182,7 +7474,7 @@ index 0000000..e882f23
 +
 +// run moves the rest of the response to the device. It returns nil once the
 +// server has finished sending, or the first error.
-+func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *signal.ActivityTimer) error {
++func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *signal.ActivityTimer) (err error) {
 +	statWriter, _ := writer.(*dispatcher.SizeStatWriter)
 +	count := func(n int64) {
 +		if n <= 0 {
@@ -7202,7 +7494,8 @@ index 0000000..e882f23
 +			s.inTimer.Update()
 +		}
 +	}
-+	zsplice.Started(zsplice.Down)
++	ended := zsplice.Started(zsplice.Down, s.kind)
++	defer func() { ended(err) }()
 +	if len(s.pending) > 0 {
 +		n, err := s.dst.Write(s.pending)
 +		s.pending = nil

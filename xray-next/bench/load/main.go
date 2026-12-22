@@ -81,7 +81,22 @@ func fetch(addr string, up, down int64) (first, total time.Duration, err error) 
 	binary.BigEndian.PutUint64(q[:], uint64(up))
 	binary.BigEndian.PutUint64(q[8:], uint64(down))
 	binary.BigEndian.PutUint64(q[16:], uint64(seed))
-	go func() { c.Write(q[:]); io.Copy(c, struct{ io.Reader }{&gen{seed, up}}) }()
+	head := q[:]
+	if os.Getenv("SOCKS") != "" { // the first bytes travel together with the SOCKS request
+		c.Write([]byte{5, 1, 0})
+		var r [2]byte
+		if _, err = io.ReadFull(c, r[:]); err != nil {
+			return
+		}
+		head = append([]byte{5, 1, 0, 1, 127, 0, 0, 1, 9000 >> 8, 9000 & 255}, q[:]...)
+	}
+	go func() { c.Write(head); io.Copy(c, struct{ io.Reader }{&gen{seed, up}}) }()
+	if os.Getenv("SOCKS") != "" {
+		var r [10]byte
+		if _, err = io.ReadFull(c, r[:]); err != nil {
+			return
+		}
+	}
 	var s [32]byte
 	if _, err = io.ReadFull(c, s[:]); err != nil {
 		return

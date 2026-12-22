@@ -22,5 +22,7 @@ def cli(base,name,addr="10.99.0.2"):
             c["inbounds"].append({"tag":"i"+tag,"listen":"127.0.0.1","port":base+p,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","port":9000,"network":"tcp"}})
             c["outbounds"].append({"tag":"o"+tag,"protocol":"vless","settings":{"vnext":[{"address":addr,"port":7000+p,"users":[{"id":U,"encryption":"none"}]}]},"streamSettings":tls(T[k],0) if t else T[k]})
             c["routing"]["rules"].append({"type":"field","inboundTag":["i"+tag],"outboundTag":"o"+tag})
+    c["inbounds"].append({"tag":"socks","listen":"127.0.0.1","port":base+99,"protocol":"socks"})
+    c["routing"]["rules"].append({"type":"field","inboundTag":["socks"],"outboundTag":"ohu0"})
     json.dump(c,open(name,"w"))
 for n,b in (("old",20000),("new",21000)): cli(b,n+".json")

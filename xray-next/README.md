@@ -31,12 +31,13 @@
 | `XRAY_PREWARM_TTL_MS` | 2500 | عمر الاتصال الجاهز (مهلة السيرفر 4 ثواني) |
 | `XRAY_HEDGE_MS` | 900 | أقصى انتظار قبل الاتصال البديل، 0 = إطفاء |
 
-مفاتيح `XRAY_SPLICE_*` و`XRAY_VLESS_SPLICE` و`XRAY_CPUPROFILE` مثل الأصلي.
+مفاتيح الأصلي باقية بأسمائها: `XRAY_SPLICE_PLAIN` و`XRAY_VLESS_SPLICE` و`XRAY_UPLINK_SPLICE`
+و`XRAY_SPLICE_LEAN` و`XRAY_SPLICE_BATCH` (و`_KB` و`_US` و`_MINKBPS`) و`XRAY_SPLICE_HALFCLOSE`
+و`XRAY_SPLICE_STAT` و`XRAY_SPLICE_STAT_LOG` و`XRAY_CPUPROFILE`.
 
 ## الفرق عن الأصلي
-مصدر الأصلي غير موجود، فتعديلاته (splice وغيرها) أُعيدت كتابتها من تفكيك الملف.
-- `XRAY_SPLICE_STAT` و`XRAY_SPLICE_STAT_LOG` غير موجودة.
-- الرفع عبر inbound نوع socks يمر بالنسخ العادي، مو splice.
+مصدر الأصلي غير موجود، فتعديلاته (splice وغيرها) أُعيدت كتابتها من تفكيك الملف: نفس السلوك، مو نفس الكود حرفياً.
+- كاتب `/tmp/xray-splice.stat` يصحى وقت الحركة فقط، بدل كل ثانيتين دائماً.
 - الحجم 16.3MB بدل 13.5MB.
 
 ## البناء
