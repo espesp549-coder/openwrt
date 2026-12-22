@@ -1,10 +1,36 @@
+Unable to find image 'ubuntu:18.04' locally
+18.04: Pulling from library/ubuntu
+7c457f213c76: Pulling fs layer
+7c457f213c76: Verifying Checksum
+7c457f213c76: Download complete
+7c457f213c76: Pull complete
+Digest: sha256:152dc042452c496007f07ca9127571cb9c29697f42acbfad72324b2bb2e43c98
+Status: Downloaded newer image for ubuntu:18.04
 left out: rmnet_map_ingress_handler has 0 symbols
 left out: _rmnet_set_ingress_data_format has 0 symbols
 left out: pskb_copy has 0 symbols
-left out: ipa3_rx_common has 0 symbols
-left out: apps_ipa_packet_receive_notify has 2 symbols
 left out: kallsyms_expand_symbol has 0 symbols
-PASSED: 125 functions and the configuration -> /work/xlite_gro/xlite_gro_kc.h
+PASSED: 122 functions and the configuration -> /work/xlite_gro/xlite_gro_kc.h
 options mentioned by the headers: 523, functions called: 51
-called but not in funcs.txt:
-__memzero
+left out: rmnet_map_ingress_handler has 0 symbols
+left out: _rmnet_set_ingress_data_format has 0 symbols
+left out: pskb_copy has 0 symbols
+left out: kallsyms_expand_symbol has 0 symbols
+PASSED: 122 functions and the configuration -> /work/xlite_gro/xlite_gro_kc.h
+sha256 1186ef3d99b74c03e008a682ef8957690768c8f0b6d230f083ab9be92f5c7514, twice the same
+warnings in the module: 0
+vermagic [3.18.31 preempt mod_unload ARMv7 p2v8 ]
+all symbols are exported by the device
+no module_exit
+parameters: attach attach_fail batch_max batch_n batch_sum detach doff_diff dropped_detach flows_max gro_delivered head_frag0 head_frag1 hold_pkts hold_us id_fixed id_jump idfix idfix_rewritten ifname lease_expired lease_ms max_poll_us max_queue min_merge_pkts min_ratio_x10 miss_new no_df pay_linear pay_paged poll_budget poll_overrun_n poll_overruns probe_eligible probe_mergeable probe_only psh_cleared psh_set pshfix rx_cloned rx_diverted rx_seen rx_shared seq_back seq_gap_fwd slot_collision sum_complete sum_none sum_partial sum_unnecessary trips trips_nomerge truesize_sum ttl_tos_diff unclone_fail us_gro us_restore us_unclone 
+-rw-r--r-- 1 root root 275204 Dec 22 21:52 /w/res/r9/xlite_gro.ko
+gzip: 126639, without debug information: 43128, gzip 19666
+== the check itself, on the reference Image
+patched 409 places as at boot, byte 0xc0
+PASSED: 122 functions and the configuration
+patched 409 places as at boot, byte 0x80
+PASSED: 122 functions and the configuration
+patched 409 places as at boot, byte 0x40
+PASSED: 122 functions and the configuration
+333024 one-bit changes in 122 functions. Not noticed: 0 in instructions and constants, 48 in address words (another flag or text of the same name)
+MODULE: PASS
