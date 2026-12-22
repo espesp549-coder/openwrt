@@ -1,0 +1,107 @@
+name: kernel-2020
+
+# ينزّل سوفت MR1100 الرسمي (12.06.11.00) من Netgear ويطلّع نواته بس. ما يحتاج راوتر، وما يغيّر أي شي بالمستودع.
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "روابط السوفت (خليها مثل ما هي)"
+        default: "http://www.downloads.netgear.com/files/GDC/MR1100-100EUS/MR1100EUS_V12.06.11.00_00.zip http://www.downloads.netgear.com/files/GDC/MR1100/MR1100NAS_V12.06.11.00_00.zip"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Extract kernel
+        env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          set -u
+          mkdir -p fw out
+          sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq p7zip-full lz4 lzop >/dev/null 2>&1 || true
+          cat > fwk.py <<'FWK_EOF'
+          # Finds the Linux kernel inside firmware files. Reads only. usage: fwk.py OUTDIR FILE...
+          import sys, os, zlib, lzma, re, gzip, hashlib, subprocess, struct
+          out = sys.argv[1]; os.makedirs(out, exist_ok=True)
+          BAN = re.compile(rb'Linux version (\d+\.\d+\.\d+)[^\n\0]{10,300}\n')
+          MAX = 64 << 20
+          def gz(b):
+              d = zlib.decompressobj(31); r = d.decompress(b, 1 << 16)
+              return r + d.decompress(d.unconsumed_tail, MAX) if len(r) == 1 << 16 else b''
+          def lz(fmt):
+              def f(b):
+                  d = lzma.LZMADecompressor(fmt); r = d.decompress(b, 1 << 16)
+                  while len(r) < MAX and not d.eof:
+                      x = d.decompress(b'', 1 << 20)
+                      if not x: break
+                      r += x
+                  return r
+              return f
+          def tool(*cmd):
+              def f(b):
+                  p = subprocess.run(cmd, input=b[:MAX], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); return p.stdout[:MAX]
+              return f
+          KINDS = [('gzip', b'\x1f\x8b\x08', gz), ('xz', b'\xfd7zXZ\0', lz(lzma.FORMAT_XZ)), ('lzma', b'\x5d\0\0', lz(lzma.FORMAT_ALONE)),
+                   ('lz4', b'\x02\x21\x4c\x18', tool('lz4', '-dc')), ('lzo', b'\x89LZO\0\r\n\x1a\n', tool('lzop', '-dc'))]
+          seen = set(); found = 0
+          def keep(name, how, img):
+              global found
+              m = [x for x in BAN.finditer(img)]
+              if not m or len(img) < 3 << 20: return False
+              h = hashlib.sha256(img).hexdigest()
+              if h in seen: return True
+              seen.add(h); found += 1
+              fn = f'{out}/kernel-{found}.bin.gz'
+              with gzip.GzipFile(fn, 'wb', mtime=0) as g: g.write(img)
+              s = f'KERNEL {found}: {name} ({how}) size={len(img)} sha256={h}\n  ' + m[0].group(0).decode('latin1').strip()
+              print(s); open(f'{out}/kernels.txt', 'a').write(s + '\n'); return True
+          for f in sys.argv[2:]:
+              b = open(f, 'rb').read(); name = os.path.basename(f); before = found
+              print(f'== {name} {len(b)} bytes, head {b[:32].hex()}')
+              for m in re.finditer(rb'ANDROID!', b): print(f'  boot image at {m.start():#x}: kernel {struct.unpack_from("<I", b, m.start()+8)[0]} page {struct.unpack_from("<I", b, m.start()+36)[0]}')
+              for k, mg, fn in KINDS:
+                  n = 0
+                  for m in re.finditer(re.escape(mg), b):
+                      n += 1
+                      if n > 20000: break
+                      try: r = fn(b[m.start():m.start()+MAX])
+                      except Exception: continue
+                      if len(r) >= 3 << 20: keep(name, f'{k} at {m.start():#x}', r)
+                  print(f'  {k}: {n} candidates')
+              m = BAN.search(b)
+              if found == before and m: # not compressed: take 32 MB around the text
+                  s = max(0, m.start() - (16 << 20)); keep(name, f'raw from {s:#x}', b[s:s+(32 << 20)])
+              for mg in (b'UBI#', b'hsqs'):
+                  p = [x.start() for x in re.finditer(mg, b)]
+                  if p: print(f'  {mg.decode()} x{len(p)} first {p[0]:#x}')
+          print('found', found); sys.exit(0 if found else 3)
+          FWK_EOF
+          {
+          n=0
+          for u in $URLS; do
+            case "$u" in http://*|https://*) ;; *) echo "skip: $u"; continue ;; esac
+            n=$((n+1)); f="fw/$n-$(basename "${u%%\?*}")"
+            curl -fsSL --retry 3 --max-time 900 -A "Mozilla/5.0" -o "$f" "$u" || curl -fsSL --retry 3 --max-time 900 -A "Mozilla/5.0" -o "$f" "https://${u#*://}" || { echo "DOWNLOAD FAILED: $u"; rm -f "$f"; continue; }
+            sha256sum "$f"
+          done
+          # أرشيف داخل أرشيف
+          for round in 1 2 3; do
+            find fw -type f -size +1M | while read -r a; do
+              [ -e "$a.d" ] && continue
+              case "$a" in *.zip|*.exe|*.rar|*.7z|*.tgz|*.gz|*.tar) 7z x -y -o"$a.d" "$a" >/dev/null 2>&1 || true ;; esac
+            done
+          done
+          find fw -type f -printf '%s %p\n'
+          find fw -type f -size +3M ! -name '*.zip' ! -name '*.exe' ! -name '*.rar' -print0 | xargs -0 -r python3 fwk.py out
+          echo "exit $?"
+          } 2>&1 | tee out/log.txt
+          { echo '```'; cat out/kernels.txt 2>/dev/null || tail -40 out/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-2020
+          path: out/
