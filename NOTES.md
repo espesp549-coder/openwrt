@@ -50,7 +50,12 @@
 - Job b of run 51173977492 (texts taken from its log): 12.06.02.00 tree IDENTICAL; 12.05.05.04 69 files, 10.20.05.02 and 10.20.05.00 266, RDQAS 398; MR1100-1EEEUS is the same archive as MR1100-1RDMES (sha256). In none of them a .c file with a checked function differs. The diffs are fetched again by kernels-collect.yml (one job), then `trees` has to run again.
 - b130, one run each, Mbit/s off/old/new/new 100 ms: steady 126/32/125/125, varying 80/26/80/80; two more rounds running.
 
+- run 51182080155: module PASS (128 functions), 61 of 63 fields proven (left: packet_type.af_packet_priv, id_match; r10 only). MR1100-1RDMES-MR1: all sections with code and data the same, only compiler-made symbol names differ. All 8 QEMU cases repeated with this check: 2 load, 6 refused.
+- Task 3 DONE: branch xray-next-fix, PR 3, files sent. Median of 3 at 130 Mbit/s off/old/new/new 100 ms: steady 125/32/125/125, varying 78/26/80/80.
+- Files for the panel: kernels/out/release/ (r9 + check, stripped; precheck.sh; SHA256SUMS).
+
 ## Failed / traps
+- QEMU init wanted merging without hold_us too: depends on host timing, one run failed for that. Only the hold mode has to merge now.
 - job collect (b): red only because its commit conflicted on ref.txt. Results now go through kernels/dev/commit.sh.
 - The `moved` test found three faults of the check that would have refused EVERY other kernel: tables without text in .rodata hashed as text, the tables of kallsyms.c itself, and the word `_end` (= upper limit). Fixed in xlite_gro_kcheck.h. Table words now: first two words, addresses masked.
 - run 51179101590: module PASS (check of the old revision), but fields-*.md ("NOT PROVEN" everywhere) and `trees` were INVALID: nothing compiled, make wanted to read Kconfig files that the cached tree lacks. Fixed in dev/run.sh, fields.py now stops if nothing compiled.

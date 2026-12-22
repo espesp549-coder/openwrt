@@ -24,10 +24,11 @@ ip link set veth-srv netns $N; ip addr add 10.0.0.2/24 dev rmnet_data0; ip link 
 NS="nsenter -t $N -n"; $NS ip addr add 10.0.0.1/24 dev veth-srv; $NS ip link set veth-srv up; $NS net off veth-srv
 mkdir /tmp/w; dd if=/dev/urandom of=/tmp/w/f bs=1M count=48 2>/dev/null; W=$(sha256sum < /tmp/w/f); $NS httpd -h /tmp/w -p 80
 echo 1000000 > $P/min_merge_pkts; echo 1000000 > $P/max_poll_us; echo 600000 > $P/lease_ms
+# without hold_us it depends on the timing of the host whether two packets meet in one poll: only the hold mode has to merge
 for mode in "0 0" "1 2000"; do set -- $mode; echo $1 > $P/pshfix; echo $2 > $P/hold_us; echo 128 > $P/hold_pkts; echo 128 > $P/poll_budget
   echo 1 > $P/enabled; d0=$(cat $P/rx_diverted); g0=$(cat $P/gro_delivered)
   G=$(wget -q -O - http://10.0.0.1/f | sha256sum); d=$(( $(cat $P/rx_diverted) - d0 )); g=$(( $(cat $P/gro_delivered) - g0 )); echo 0 > $P/enabled
   echo "download pshfix=$1 hold_us=$2: packets $d, after merging $g, sha256 $([ "$W" = "$G" ] && echo same || echo DIFFERENT), trips $(cat $P/trips)"
-  [ "$W" = "$G" ] || fail sha256; [ $d -gt 20000 ] && [ $((g * ($2 ? 2 : 1))) -lt $d ] || fail "nothing merged"; done
+  [ "$W" = "$G" ] || fail sha256; [ $d -gt 20000 ] || fail "not diverted"; [ $2 = 0 ] || [ $((g * 2)) -lt $d ] || fail "nothing merged"; done
 dmesg | grep -iE 'oops|BUG|WARN|Call trace' && fail "kernel complains"
 echo "RESULT PASS loaded and merged"; poweroff -f; sleep 9

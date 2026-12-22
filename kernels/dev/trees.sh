@@ -5,7 +5,7 @@
 set -euo pipefail
 O=$1; K=/w/kernels/kcheck; M=/work/xlite_gro; apt-get install -y -qq patch >/dev/null 2>&1
 MK="make -s -C $SRC_PATH ARCH=arm CROSS_COMPILE=$CROSS CC=${CROSS}gcc O=$OUT_PATH LOCALVERSION="
-OBJ="net/core/dev.o net/core/skbuff.o net/core/rtnetlink.o net/netfilter/core.o net/ethernet/eth.o net/ipv4/tcp_offload.o net/ipv4/ip_input.o net/ipv4/af_inet.o net/rmnet_data/ kernel/kallsyms.o kernel/time/timer.o kernel/time/hrtimer.o kernel/time/time.o kernel/time/timekeeping.o kernel/params.o kernel/sched/core.o kernel/sched/clock.o kernel/softirq.o kernel/printk/printk.o kernel/panic.o lib/zlib_inflate/ lib/string.o lib/vsprintf.o lib/ratelimit.o lib/kstrtox.o lib/dump_stack.o mm/vmalloc.o mm/swap.o mm/slub.o mm/page_alloc.o fs/splice.o arch/arm/lib/"
+OBJ="net/core/dev.o net/core/skbuff.o net/core/rtnetlink.o net/netfilter/core.o net/ethernet/eth.o net/ipv4/tcp_offload.o net/ipv4/ip_input.o net/ipv4/af_inet.o net/rmnet_data/ kernel/kallsyms.o kernel/time/timer.o kernel/time/hrtimer.o kernel/time/time.o kernel/time/timekeeping.o kernel/params.o kernel/notifier.o kernel/sched/core.o kernel/sched/clock.o kernel/softirq.o kernel/printk/printk.o kernel/panic.o lib/zlib_inflate/ lib/string.o lib/vsprintf.o lib/ratelimit.o lib/kstrtox.o lib/dump_stack.o mm/vmalloc.o mm/swap.o mm/slub.o mm/page_alloc.o fs/splice.o arch/arm/lib/"
 rm -rf $M; mkdir -p $M /work/t; cp /w/kernels/out/r9/{xlite_gro.c,xlite_gro_kc.h} $M/; cp $K/xlite_gro_kcheck.h $M/
 printf 'obj-m := xlite_gro.o\nccflags-y := -DXG_KC_FILE=\\"xlite_gro_kc.h\\"\n' > $M/Kbuild
 one() { # name
