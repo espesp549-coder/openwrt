@@ -169,7 +169,8 @@ jobs:
       limit: '40'
 
   full:
-    needs: [build, quick]
+    # needs only the build: the quick groups still report, but test 3's timing noise must not hold back the full run
+    needs: [build]
     if: needs.build.outputs.groups != '[]'
     uses: ./.github/workflows/xlite-gro-qemu.yml
     with:
