@@ -100,6 +100,33 @@ jobs:
           echo "exit $?"
           } 2>&1 | tee out/log.txt
           { echo '```'; cat out/kernels.txt 2>/dev/null || tail -40 out/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Diagnose firmware format (read only)
+        if: always()
+        run: |
+          cat > diag.py <<'DIAG_EOF'
+          import sys, math, re, collections
+          MAGIC = {'CWE': b'CWE', 'APPL': b'APPL', 'SPKG': b'SPKG', 'SYST': b'SYST', 'BOOT': b'BOOT', 'MODM': b'MODM', 'USER': b'USER',
+                   'APBT': b'APBT', 'KERN': b'KERN', 'ANDROID!': b'ANDROID!', 'UBI#': b'UBI#', 'hsqs': b'hsqs', 'BZh9': b'BZh9',
+                   'zstd': b'\x28\xb5\x2f\xfd', 'Salted__': b'Salted__', 'PK0304': b'PK\x03\x04', 'ELF': b'\x7fELF', 'Linux': b'Linux',
+                   'BEGIN': b'-----BEGIN', 'NTG9x50C': b'NTG9x50C', '9X50': b'9X50', 'SWI': b'SWI'}
+          def ent(b):
+              c = collections.Counter(b); n = len(b)
+              return -sum(v / n * math.log2(v / n) for v in c.values())
+          for f in sys.argv[1:]:
+              b = open(f, 'rb').read(); print(f'== {f} {len(b)} bytes')
+              for off in (0, 0x100, 0x200, 0x400):
+                  print(f'  {off:#06x}: {b[off:off+64].hex()}  {re.sub(rb"[^ -~]", b".", b[off:off+64]).decode()}')
+              e = [ent(b[i:i + (1 << 20)]) for i in range(0, len(b), 1 << 20)]
+              low = [i for i, x in enumerate(e) if x < 7.9]
+              print(f'  entropy per MB: min {min(e):.4f} max {max(e):.4f} avg {sum(e)/len(e):.4f}; MBs below 7.9: {len(low)} {low[:20]}')
+              print(f'  entropy first 4 KB {ent(b[:4096]):.3f}, first 64 KB {ent(b[:65536]):.3f}')
+              for k, m in MAGIC.items():
+                  p = [x.start() for x in re.finditer(re.escape(m), b)]
+                  if p: print(f'  {k}: x{len(p)} first {[hex(x) for x in p[:5]]}')
+              s = re.findall(rb'[ -~]{8,}', b[:1 << 20])
+              print(f'  printable strings (8+) in first MB: {len(s)}; first 15: {[x[:60].decode() for x in s[:15]]}')
+          DIAG_EOF
+          find fw -name '*.spk' -print0 | xargs -0 -r python3 diag.py | tee out/diag.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
