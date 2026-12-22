@@ -47,7 +47,11 @@
 - run 51180117745: device r9 module PASS (122 functions); fields.py: 51 of 63 proven; compiled against 12.05.05.00: module byte for byte the same, 122 functions the same; MR1100-1RDMES-MR1: 122 functions the same, module bytes DIFFERENT (reason to be found; patch also touched include/sound, which the cached tree lacks).
 - Not proven fields: covered by six more functions (ether_setup, register_netdevice, __run_hrtimer, notifier_call_chain, skb_checksum_help, skb_partial_csum_set); packet_type.af_packet_priv/id_match (r10 only): source comparison and options only, dev_queue_xmit_nit has a compiler-made name.
 
+- Job b of run 51173977492 (texts taken from its log): 12.06.02.00 tree IDENTICAL; 12.05.05.04 69 files, 10.20.05.02 and 10.20.05.00 266, RDQAS 398; MR1100-1EEEUS is the same archive as MR1100-1RDMES (sha256). In none of them a .c file with a checked function differs. The diffs are fetched again by kernels-collect.yml (one job), then `trees` has to run again.
+- b130, one run each, Mbit/s off/old/new/new 100 ms: steady 126/32/125/125, varying 80/26/80/80; two more rounds running.
+
 ## Failed / traps
+- job collect (b): red only because its commit conflicted on ref.txt. Results now go through kernels/dev/commit.sh.
 - The `moved` test found three faults of the check that would have refused EVERY other kernel: tables without text in .rodata hashed as text, the tables of kallsyms.c itself, and the word `_end` (= upper limit). Fixed in xlite_gro_kcheck.h. Table words now: first two words, addresses masked.
 - run 51179101590: module PASS (check of the old revision), but fields-*.md ("NOT PROVEN" everywhere) and `trees` were INVALID: nothing compiled, make wanted to read Kconfig files that the cached tree lacks. Fixed in dev/run.sh, fields.py now stops if nothing compiled.
 - run 51176421808 module job: `__memzero` missing in funcs.txt. Fixed.
