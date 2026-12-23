@@ -75,6 +75,7 @@
 | `XRAY_QUICKACK` | تلقائي | يطلب رد التأكيد بعد كل قراءة للفيديو والصفحات إذا الكرنل حاجزه (`tcp_delack_seg`). `off` يطفيه |
 | `XRAY_CHACHA_FIRST` | on | `off` يرجّع ترتيب تشفير Chrome العادي (AES أولاً) |
 | `XRAY_DIRECT_COPY` | on | `off` يرجّع تنزيل ws و TLS للطريقة القديمة |
+| `XRAY_SERVER_CACHE` | on | `off` يوقف حفظ عنوان السيرفر (إذا السيرفر دومين)، ويرجع سؤال الـ DNS بكل اتصال |
 
 مفاتيح الأصلي باقية بأسمائها: `XRAY_SPLICE_PLAIN` و`XRAY_VLESS_SPLICE` و`XRAY_UPLINK_SPLICE`
 و`XRAY_SPLICE_LEAN` و`XRAY_SPLICE_BATCH` (و`_KB` و`_US` و`_MINKBPS`) و`XRAY_SPLICE_HALFCLOSE`

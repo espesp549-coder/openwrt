@@ -1,6 +1,7 @@
 ---
 name: xray-reviewer
 description: Reviews one change to the xray-next core cold, from the diff and the defect history only. Use for the reviewer role of the xray-next team.
+effort: low
 model: claude-opus-5-5
 tools: Read, Grep, Glob, Bash
 ---

@@ -3,3 +3,5 @@
 # checking that the same race happens without 2-warm.patch.
 transport/internet/headers/http.(*Conn).Close
 transport/internet/headers/http.(*Conn).Write
+transport/internet/tls.(*Config).GetTLSConfig
+transport/internet/tls.setupOcspTicker

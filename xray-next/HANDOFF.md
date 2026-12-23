@@ -16,18 +16,19 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `2e72ecf6f75ee5b8b4f03937b778cffe50a761a25332ce5e82a0b5581d5bb2dd`.
+Go 1.24.7. The result must have sha256 `a629af9dacf53448cf3e3daf95bc620bc94b7857d4e0830883efde44b7342759`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
 |---|---|---|
-| Connections opened ahead of need, replacement for a slow dial, cached server address | `proxy/vless/outbound/warm.go` | `XRAY_PREWARM=0`, `XRAY_HEDGE_MS=0` |
+| Connections opened ahead of need, replacement for a slow dial | `proxy/vless/outbound/warm.go` | `XRAY_PREWARM=0`, `XRAY_HEDGE_MS=0` |
 | Ping governor: keeps only rate x (RTT + reserve) in flight | `proxy/vless/outbound/pace.go` | `XRAY_LOWPING=off`, `XRAY_LOWPING_MS` |
 | Limit asked before each upload round | `common/zsplice/copy_linux.go` (`CopyLimited`), `proxy/uplink` (`Pace`) | same |
 | ws/TLS download by one goroutine without a pipe | `proxy/vless/outbound/splice_linux.go` (`runDirect`) | `XRAY_DIRECT_COPY=off` |
 | Acknowledgements asked for after each read while the kernel holds them back (`tcp_delack_seg`) | `proxy/vless/outbound/ack_linux.go` | `XRAY_QUICKACK=off` (`on`: every kernel) |
 | ChaCha20 first with the Chrome fingerprint | `transport/internet/tls/chacha.go` | `XRAY_CHACHA_FIRST=off` |
-| DNS mux session kept about a minute, a silent one replaced after 3 s | `common/mux` | none |
+| Server address (domain servers, VLESS only) remembered (64 names, least recently used goes first); one that fails is forgotten and looked up again | `transport/internet/ipcache.go`, marked by `proxy/vless/outbound/server_dialer.go` | `XRAY_SERVER_CACHE=off` |
+| DNS lookups share a mux connection (256 on each; a full one counts as full, so the next lookup opens another), kept about a minute; a silent one is replaced after 3 s | `common/mux` | none |
 | httpupgrade handshake limit of 8 s, sockets closed on a failed handshake | `transport/internet/httpupgrade` and others | none |
 
 ## How the governor decides

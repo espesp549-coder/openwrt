@@ -1,6 +1,7 @@
 ---
 name: xray-judge
 description: Decides whether one part of a change to the xray-next core is accepted, returned or dropped, from the review and verification reports only. Use for the judge role of the xray-next team.
+effort: low
 model: claude-sonnet-5-6
 tools: Read
 ---

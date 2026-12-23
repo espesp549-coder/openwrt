@@ -1,6 +1,7 @@
 ---
 name: xray-verifier
 description: Builds and tests one change to the xray-next core with tools/verify.sh and part-specific benches, and reports the numbers. Use for the verifier role of the xray-next team.
+effort: low
 model: claude-sonnet-5-6
 tools: Read, Grep, Glob, Bash
 ---

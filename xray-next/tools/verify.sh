@@ -24,10 +24,12 @@ need() { [ -x "$WORK/$1" ] || { say "FAIL $step missing $1: run 'verify.sh build
 
 src() { # src <dir> <patches...>
 	local d=$WORK/$1; shift
-	[ -d "$d" ] && return
+	local sum; sum=$(cd "$here" && cat "$@" /dev/null | sha256sum | cut -c1-16)
+	[ -d "$d" ] && [ "$(cat "$d.sum" 2>/dev/null)" = "$sum" ] && return
+	rm -rf "$d" # the patches changed since: start again
 	local m; m=$(cd "$WORK" && go mod download -json github.com/xtls/xray-core@v1.250803.0 | sed -n 's/^\t"Dir": "\(.*\)",*$/\1/p')
 	cp -r "$m" "$d"; chmod -R u+w "$d"
-	(cd "$d" && git init -q . && for p in "$@"; do git apply --binary "$here/$p" || exit 1; done)
+	(cd "$d" && git init -q . && for p in "$@"; do git apply --binary "$here/$p" || exit 1; done) && echo "$sum" >"$d.sum"
 }
 
 up() { # up <one-way ms> <loss %> <mbit>

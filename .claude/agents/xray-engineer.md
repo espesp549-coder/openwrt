@@ -1,6 +1,7 @@
 ---
 name: xray-engineer
 description: Writes one part of a change to the xray-next core (2-warm.patch) with its unit tests, from a part card. Use for the engineer role of the xray-next team.
+effort: low
 model: claude-opus-5-6
 ---
 
