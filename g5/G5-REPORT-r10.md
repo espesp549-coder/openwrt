@@ -1,5 +1,8 @@
 # xlite_gro r10.2: G0 and G5 report
 
+**Verdict: NOT ready for the router.** G0 passes and no file ever had wrong bytes, but the test system can hang when
+50 downloads start at once with the module on, the cause is not known, and the mode checks did not pass.
+
 All tests ran on GitHub Actions in QEMU (TCG, one vCPU). Nothing was loaded on a router.
 QEMU speed and CPU figures are only a hint, not a measurement of the device.
 
@@ -37,27 +40,77 @@ Run [51194661167](https://github.com/espesp549-coder/openwrt/actions/runs/511946
   r8 missed it by 2.4% in an earlier run, and two runs with the module off differ by up to 88% (138 s and 260 s).
 - In one r10.2 R8 run the `hold=200 pshfix=1` part has ratio 1.00 because `max_poll_us` had tripped.
 
-## Modes, run 51194661167 (each in its own job, so on different runners)
+## Last full run, final source
 
-Z and Y: module loaded but off (Z plain server, Y 3-12 KB writes). B: `mg=1`. C: + `mg_any=1`. D: + `run_due=1`. E: + `ackf=1`.
-A and Z/B use the plain server, C-E and Y the 3-12 KB one. Runners differ in speed, so compare across rows with care.
-Cells are Mbit/s / segments per skb / CPU ms per MB. Every file in every mode matched its sha256.
+Run [51203943541](https://github.com/espesp549-coder/openwrt/actions/runs/51203943541), same module sha256. Harness, G4, smoke and Q passed.
 
-| Mode | 1 GB | splice proxy | LAN forward | 50 downloads x3 | Module off during | Verdict and dmesg |
-|---|---|---|---|---|---|---|
-| Z | 38 / - / 216 | 22 / - / 373 | 34 / - / 240 | 50/50 x3 | (off by design) | PASS, clean |
-| Y | 31 / - / 265 | 21 / - / 395 | 26 / - / 319 | 50/50 x3 | (off by design) | FAIL: RT throttling |
-| A | stopped after 48 min to start the last full run, which repeats it | | | | | |
-| B | 101 / 40.2 / 82 | 40 / 7.7 / 207 | 50 / 18.4 / 166 | 50/50 x3 | part 3 (`max_poll_us` trip) | FAIL: RT throttling |
-| C | 92 / 18.7 / 90 | 52 / 28.2 / 160 | 50 / 13.2 / 167 | 50/50 x3 | parts 2 and 3 (`max_poll_us` trip) | FAIL: RT throttling, RCU stall, hrtimer |
-| D | 47 / 10.8 / 173 | 27 / 10.5 / 302 | 30 / 10.0 / 272 | 50/50 x3 | none | FAIL: RT throttling, hrtimer |
-| E | 70 / 14.6 / 119 | 54 / 28.3 / 154 | 40 / 10.5 / 206 | 50/50 x3 | part 1 (lease expired) | FAIL: RT throttling |
+- **21 of 29 groups PASS:** B, C, D, E, X10a, X13, T4C, R7, R8, XLAN, XBR, XNOSG, XHOLD, XTOG, FCK, FCOR, FUNP, FALLOC, XTRIP, XGEN, MEM.
+- **8 FAIL:** A and the mode groups MZ, MY, MA, MB, MC, MD, ME.
+- 8 extra jobs repeated mode A, 4 with r10.2 and 4 with r8. All 8 FAIL.
 
-A part that ran with the module off is no evidence for the merge path.
+Group A: test 3 is 1.6% slower than with the module off (limit: not slower). In test 4 the lease expired before the
+traffic, so nothing was diverted; sha 50/50.
 
-## Open points
+## Modes
 
-- Draft: mode A and the last `[full]` run are not in yet.
-- Throttling/stall lines also appear with the module off (Y here, Z and Y in 51188319564), but Z was clean here.
-  So the module is not needed for them; whether it makes them more likely is not known.
-- `mg_any`, `run_due` and `ackf` showed no steady gain over `mg=1` alone.
+Z and Y: module loaded but off. A: `mg=0` (the r9 path). B: `mg=1`. C: + `mg_any=1`. D: + `run_due=1`. E: + `ackf=1`.
+A, B, Z use the plain server; C, D, E, Y the one that writes 3-12 KB, so compare only inside those two sets.
+Each cell: Mbit/s / segments per skb / CPU ms per MB. Runners differ in speed.
+
+| Mode | 1 GB | splice proxy | LAN forward | 50 downloads x3 | Rounds with the module switched off |
+|---|---|---|---|---|---|
+| Z | 55 / - / 151 | 29 / - / 283 | 42 / - / 196 | 50, 50, 50 | off by design |
+| A | 58 / 11.8 / 144 | 29 / 5.2 / 281 | 43 / 11.1 / 195 | 50, 50, 50 | 1 (lease), 3 (`max_poll_us`) |
+| A x1 | 77 / 15.1 / 108 | 46 / 17.4 / 180 | 59 / 12.6 / 142 | 50, 50, 50 | 2 (`max_poll_us`) |
+| A x2 | 42 / 10.3 / 197 | 21 / 4.3 / 396 | 28 / 9.4 / 291 | 50, 50, 50 | 1, 2, 3 (`max_poll_us`) |
+| A x3 | hung at the first 50 downloads | | | | |
+| A x4 | 47 / 15.1 / 177 | 24 / 4.6 / 349 | 35 / 14.3 / 234 | 50, 50, 50 | 1, 2, 3 (`max_poll_us`) |
+| r8 x1 | 42 / 17.2 / 199 | 19 / 3.8 / 433 | 26 / 7.7 / 313 | 50, 50, 50 | 1, 2, 3 (`max_poll_us`) |
+| r8 x2 | 65 / 27.4 / 128 | 28 / 4.3 / 294 | 42 / 7.3 / 198 | 37, 50, 50 (hung for about 18 min in round 1) | 1 (lease) |
+| r8 x3 | 76 / 10.0 / 110 | 49 / 14.9 / 171 | 54 / 10.3 / 155 | 50, 50, 50 | none |
+| r8 x4 | 38 / 8.7 / 217 | 19 / 3.9 / 430 | 28 / 8.2 / 297 | 50, 50, 50 | 1, 2, 3 (`max_poll_us`) |
+| B | 92 / 21.5 / 91 | 52 / 27.3 / 160 | 52 / 17.1 / 159 | 50, 50, 50 | 1 (lease), 2 (`max_poll_us`) |
+| Y | 54 / - / 153 | 41 / - / 205 | 51 / - / 163 | 50, 50, 50 | off by design |
+| C | 68 / 12.4 / 122 | 42 / 14.8 / 196 | 41 / 11.0 / 204 | 50, 50, 50 | 1 (lease), 3 (`max_poll_us`) |
+| D | 45 / 10.1 / 186 | 24 / 9.0 / 339 | 28 / 9.3 / 291 | 50, 50, 50 | 2 (`max_poll_us`) |
+| E | 48 / 10.5 / 174 | 27 / 10.5 / 307 | 30 / 9.4 / 274 | 50, 50, 50 | 1 (lease) |
+
+- The 16 slow downloads matched 16/16 in every run that finished.
+- The 13 misses in r8 x2 all have 0 bytes and "connection reset".
+- Trips and the lease did their job: the module switched itself off. But a round that ran with it off is no evidence for the merge path.
+- Gain: B did 1 GB at 71, 95, 101 and 92 Mbit/s over four runs, A at 41 to 77, Z at 38 and 55 in the last two runs.
+  `mg_any`, `run_due` and `ackf` show no gain; D and E were slower than Y (module off) in this run.
+- `af_*` counters: E in run 51194661167: LAN forward 138512 ACKs seen, 109604 dropped, 28908 sent; splice 108111 / 95051 / 13060.
+- `mg_badsum`, `mg_nomem`, `mg_unsup` stayed 0 in the 51194661167 mode runs.
+
+## The hang (open)
+
+At the start of 50 parallel downloads the guest stops running user programs. One vCPU loops in softirq.
+
+| Setting | Hung |
+|---|---|
+| r10.2, `mg=0` | 2 of 6 runs (51194661167 MA, 51203943541 MAx3), did not recover |
+| r8, same settings | 1 of 4 runs, recovered after about 18 min |
+| r10.2, `mg=1` (B-E) | 0 of 8 runs |
+| module off (Z, Y) | 0 of 4 runs |
+
+- Not new in r10.2: r8 does it too, at the same place.
+- `hang_probe.py` took 30 vCPU samples in each of the two probed hangs. None shows an `xlite_gro` address. They show the TCP
+  zero-window probe timer, SLUB debugging, timer interrupts and `fake_rmnet` (test only).
+- It went on after the lease had expired and diverting had stopped.
+- Not proven: that the module plays no part. It was never seen with the module off, but 4 runs are too few to say.
+- The test kernel is much slower than a normal one (TCG, SLUB debugging on every allocation, sender and receiver on one vCPU).
+
+## Other open points
+
+- Throttling, stall and `hrtimer` lines appear with r8, r10.2 and with the module off. They stay FAIL in CI.
+- The single 47/50 in run 51158549087 (sizes not recorded then) is probably the same connection resets seen since; not proven.
+- Test 3 is within its own noise and fails or passes by a few percent.
+
+## Deviations
+
+- Added outside the request: controls Z and Y, r8 built for QEMU as a baseline, repeats, the hang probe.
+- Smoke was rerun once in 51158549087. Full groups wait for the build only, not for smoke.
+- Runs 51186580451, 51194661167 (MA only) and 51203568895 were cancelled by later pushes.
+- G0 prints the module as text in its log, because this session cannot download artifacts.
+- 7 of the 8 allowed fix cycles used. No test was loosened.
