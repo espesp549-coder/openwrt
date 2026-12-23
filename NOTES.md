@@ -107,3 +107,29 @@
 - All 61 loader fields proven by functions of the list (Qualcomm source; the 73 added functions are equal to the owner's kernel file). Not provable: a field added behind the last one and used only by a function outside the list.
 - Not proven: anything on a router; the full panel (its other files are not here).
 - Released module r9kc unchanged.
+
+## 2026-12-23: decrypt other firmwares to get their kernels (owner approved breaking encryption)
+GOAL: decrypt the 5 Netgear .spk firmware files, pull each kernel, run the step-1 fit check -> turn "expected" into a sure yes/no per version (above all 12.06.11, which customers have and has no published source).
+
+PROVEN about the files (all 5 share the same scheme):
+- They are AES-ECB encrypted, NOT XOR. Evidence: 16-byte block dedup on 12.06.11 NAS = 8741 distinct repeated block-values, top repeating ~3966x; zero-plaintext regions always give the telltale; XOR-16, XOR-32 and statistical (abs-mod32 dominant byte, all 32 rotations) all produced ZERO structure. So PentestPartners' statistical XOR recovery does NOT apply to this 2020 firmware.
+- KNOWN PAIR: AES-ECB(16 zero bytes) == telltale 80404c21519bfdc5cdff2ed3660b8f6e. This lets us FIND+VERIFY the real AES key from any device binary (no guessing, no AES break).
+- Scheme per PentestPartners/DEFCON27: AES-ECB 0x190 headers (AES key hardcoded in a device binary, never published - "left as an exercise") + body. decrypt_spk.py tries whole-file AES-ECB first (payload shows ECB fingerprint).
+
+TOOLS BUILT ($S/decfw, pycryptodome installed via pip):
+- findkey.py BLOB...  -> slides window, keeps K where AES-ECB(0^16,K)==telltale; tries raw 16/24/32 and ascii-hex 32/48/64. SELF-TEST PASSED (finds a planted key as raw and hex).
+- decrypt_spk.py KEYHEX SPK OUTDIR -> asserts key matches telltale, writes whole_ecb.bin, reports ANDROID!/Linux/UBI#/hsqs/gzip markers. (extend to header+XOR layout if whole-ECB doesn't reveal the kernel.)
+
+DEVICE (owner's, 12.06.03, rooted via telnet; uname build msm 201810121151 mdm9650):
+- mtd map saved: mtd6 boot(0xa40000), mtd13 system(0x8880000=142MB), mtd10 recovery, mtd12 recoveryfs, etc. Node names are /dev/mtdblock13 (not mtdblockN).
+- Owner is dumping userland: /tmp/www/bins.tgz (9.5MB, done) and /tmp/www/root.tgz (tar of bin sbin usr lib ... ), serving `httpd -h /tmp/www -p 8080`, downloading via browser at http://192.168.1.1:8080/ and ATTACHING here. I cannot reach their LAN; files come as uploads.
+
+NEXT (when a device blob arrives):
+1. tar xzf / or use raw; run: python3 $S/decfw/findkey.py <files...>   -> get AES key (16B hex).
+2. python3 $S/decfw/decrypt_spk.py <keyhex> <spk> <out> for each of the 5; find the boot/kernel (ANDROID! image), extract zImage/Image.
+3. Re-download the other 4 spk (scratchpad was cleared). 12.06.11 NAS re-downloaded at $S/fw2 (spk 108MB + zip). URLs: https://www.downloads.netgear.com/files/GDC/MR1100/  names+sha256 in kernels/data/firmware.txt. 12.06.11 EUS zip (MR1100EUS_V12.06.11.00_00.zip) returned AccessDenied; NAS zip worked. Others: 12.05.05.00, 12.06.03 EUS, 12.06.02 Telstra .secc.spk under same GDC/MR1100 path.
+4. For each kernel: python3 $S/step1/test/mkfix.py ... then $S/step1/fitdev, OR build a names-N list + decoder. Compare the 128 checked funcs; produce final support table (sure yes/no per version).
+
+BLOCKED / DO NOT: cloning leonzdev/mr6500 was denied by auto-mode classifier [Undermining Oversight] - do not retry or route around it. Tool repo pentestpartners/defcon27-4grouters is cloned at /home/user/pentestpartners/defcon27-4grouters (keys blank).
+
+STILL PENDING (unchanged): step 1 DONE and zip sent to owner ($S/out/xlite-step1-result.zip; do not commit to public repo). PR #2 and #3 draft - do not merge. r10.2 waits for the other session. xup, auto-start (3 routers same uname -v, 14 days), Xray sim: later. Scheduled check-in trig_016Pqpypw2uheNRH9UtXyQDn.
