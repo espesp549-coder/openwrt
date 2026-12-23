@@ -13,11 +13,13 @@ qemu-system-arm --version | head -1
 echo "G5 QEMU: MACHINE=${MACHINE:-virt} CPU=${CPU:-cortex-a7}" | tee "$LOG.machine"
 # hang_probe.py: only acts after a soft lockup (samples the PC over the monitor socket)
 MON=$(mktemp -u /tmp/g5mon.XXXXXX); : > "$LOG"
-# hang hunt groups (R10H<mode><options>, HV<mode><options>): s = without SLUB debugging, j = with host pauses (jitter.sh)
+# hang hunt groups (R10H<mode><options>, HV<mode><options>): s = without SLUB debugging, j = with host pauses (jitter.sh),
+# t = QEMU translation buffer of 64 MB instead of 1 GB
 HG=${GROUP:-}; HG=${HG%x[0-9]}; HQ=; JP=
 case $HG in *R10H*|HV*)
   HQ=quick
   case $HG in *s*) APPEND="$APPEND slub_debug=-" ;; esac
+  case $HG in *t*) M+=(-accel tcg,tb-size=64) ;; esac
   case $HG in *j*) rm -f "$LOG.pid"; bash "$(dirname "$0")/jitter.sh" "$LOG.pid" "$LOG" & JP=$! ;; esac ;;
 esac
 python3 -I "$(dirname "$0")/hang_probe.py" "$MON" "$LOG" "$(dirname "$K")/System.map" $HQ > "$LOG.hang" 2>&1 & HP=$!

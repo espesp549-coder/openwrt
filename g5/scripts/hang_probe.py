@@ -39,16 +39,14 @@ def name(a):
     return '%s+0x%x' % (syms[i][1], a - syms[i][0])
 def real(ls):
     return sum(1 for l in ls if not re.search(r'detected stalls|Stall ended|soft lockup|lease expired', l))
-while not any('soft lockup' in l for l in lines()):
-    time.sleep(2)
-for l in lines():
-    m = re.match(r'modules: (.*)', l)
-    if m:
-        mods = sorted((int(x.split()[2], 16), x.split()[0]) for x in m.group(1).split(';') if len(x.split()) == 3)
-extra = sorted(set((int(a, 16), n) for a, n in re.findall(r'hangaddr ([0-9a-f]{8}) (\w+)', '\n'.join(lines()))))
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(5)
-s.connect(sock)
+while True:
+    try:
+        s.connect(sock)
+        break
+    except OSError:
+        time.sleep(1)
 time.sleep(1)
 s.recv(65536)
 def cmd(c):
@@ -58,6 +56,28 @@ def cmd(c):
     while time.time() < end and b.count(b'(qemu) ') < 1:
         b += s.recv(65536)
     return b.decode(errors='replace')
+def jit():
+    r = cmd('info jit')
+    v = [re.search(k + r'\s+(\d+)', r) for k in ('gen code size', 'TB flush count', 'TB invalidate count')]
+    return [int(x.group(1)) if x else -1 for x in v]
+t0 = time.time()
+last, step = 0, 0
+while not any('soft lockup' in l for l in lines()):
+    time.sleep(2)
+    step += 1
+    if quick and step % 5 == 0:         # hang hunt: how full QEMU's translation buffer is, and when it is flushed
+        try:
+            g, fl, inv = jit()
+        except OSError:
+            continue
+        if fl != last or step % 30 == 0:
+            print('TBLOG host_s=%.0f gen_code_MB=%.0f flushes=%d invalidated=%d rounds=%d' % (time.time() - t0, g / 1048576, fl, inv, sum(l.startswith('HROUND') for l in lines())), flush=True)
+            last = fl
+for l in lines():
+    m = re.match(r'modules: (.*)', l)
+    if m:
+        mods = sorted((int(x.split()[2], 16), x.split()[0]) for x in m.group(1).split(';') if len(x.split()) == 3)
+extra = sorted(set((int(a, 16), n) for a, n in re.findall(r'hangaddr ([0-9a-f]{8}) (\w+)', '\n'.join(lines()))))
 def words(a, n):
     r = cmd('x /%dwx 0x%08x' % (n, a))
     return [int(x, 16) for l in r.splitlines() if ':' in l for x in re.findall(r'0x([0-9a-f]{8})', l.split(':', 1)[1])]
