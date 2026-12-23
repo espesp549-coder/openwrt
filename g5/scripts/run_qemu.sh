@@ -16,6 +16,11 @@ MON=$(mktemp -u /tmp/g5mon.XXXXXX); : > "$LOG"
 # hang hunt groups (R10H<mode><options>, HV<mode><options>): s = without SLUB debugging, j = with host pauses (jitter.sh),
 # t = QEMU translation buffer of 64 MB instead of 1 GB
 HG=${GROUP:-}; HG=${HG%x[0-9]}; HQ=; JP=
+# norandmaps: QEMU keeps one translation per virtual address of a code page. With address randomisation a page of a
+# program that ran hundreds of times has a list of thousands; when that page is reused as a kernel stack, QEMU walks the
+# list on every write (notdirty_write -> page_collection_lock) and the guest all but stops. Real CPUs have no such path.
+# Hang hunt groups keep randomisation (to show the hang) unless they carry the option r.
+case $HG in *R10H*r*|HV*r*) APPEND="$APPEND norandmaps" ;; *R10H*|HV*) ;; *) APPEND="$APPEND norandmaps" ;; esac
 case $HG in *R10H*|HV*)
   HQ=quick
   case $HG in *s*) APPEND="$APPEND slub_debug=-" ;; esac

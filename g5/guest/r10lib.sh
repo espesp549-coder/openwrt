@@ -355,11 +355,13 @@ test_MEM() { test_r10mem; }
 # ---- hang hunt: only the start of 50 parallel downloads, again and again. $1 = mode + options: s, j (run_qemu.sh),
 # d = one big1g.bin download before every start (as in test_r10mode, where the hang was seen), c = only read big1g.bin
 # from disk (fills the page cache, pushes f20m.bin out), k = run 150 fresh copies of bash from tmpfs and delete them
-# (leaves many free pages that QEMU still holds translated code for; the new threads' stacks land on some of them)
-hunt_churn() {   # guest only: /tmp is the guest's tmpfs
-  local i
-  for i in $(seq 150); do
-    cp /bin/bash /tmp/hunt_bash.$i; /tmp/hunt_bash.$i -c 'x=$((3*4)); for j in a b; do z="$z$j"; done; [ "$x" = 12 ]'
+# (leaves many free pages that QEMU still holds translated code for; the new threads' stacks land on some of them),
+# v = one copy run 400 times: with address randomisation QEMU keeps a new translation per run, so those pages get very long lists
+hunt_churn() {   # guest only: /tmp is the guest's tmpfs. $1 copies of bash, each run $2 times
+  local i j
+  for i in $(seq $1); do
+    cp /bin/bash /tmp/hunt_bash.$i
+    for j in $(seq $2); do /tmp/hunt_bash.$i -c 'x=$((3*4)); [ "$x" = 12 ]'; done
     rm /tmp/hunt_bash.$i
   done
 }
@@ -372,7 +374,7 @@ test_hunt() {
   t0=$(date +%s)
   while [ $(( $(date +%s) - t0 )) -lt ${HUNT_SECS:-600} ]; do
     n=$((n + 1)); r10_mode $m 2000 > /dev/null; x=
-    case $1 in ?*d*) x=$(r10_get - http://10.0.0.1:8080/big1g.bin big1g.bin | cut -d' ' -f1-3); r10_mode $m 2000 > /dev/null ;; ?*k*) hunt_churn ;; ?*c*) cat /srv/g5/big1g.bin > /dev/null ;; esac
+    case $1 in ?*d*) x=$(r10_get - http://10.0.0.1:8080/big1g.bin big1g.bin | cut -d' ' -f1-3); r10_mode $m 2000 > /dev/null ;; ?*k*) hunt_churn 150 1 ;; ?*v*) hunt_churn 1 400 ;; ?*c*) cat /srv/g5/big1g.bin > /dev/null ;; esac
     echo "HROUND $n mode=$m enabled=$(cget enabled) up=$(cut -d' ' -f1 /proc/uptime) free=$(awk '/^MemFree/{print $2}' /proc/meminfo) $x"
     python3 $G/par.py 50 8080 x 20971520 > /dev/null 2>&1 & pp=$!
     sleep 14; kill -9 $pp; wait $pp 2>/dev/null; sleep 2
