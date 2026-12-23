@@ -351,3 +351,19 @@ test_XLAN() { test_r10lanfaults; }; test_XBR() { test_r10bridge; }; test_XNOSG()
 test_XHOLD() { test_r10hold; }; test_XTOG() { test_r10toggle; }
 test_FCK() { test_r10ck; }; test_FCOR() { test_r10corrupt; }; test_FUNP() { test_r10unplug; }; test_FALLOC() { test_r10failalloc; }
 test_MEM() { test_r10mem; }
+
+# ---- hang hunt: only the start of 50 parallel downloads, again and again. $1 = mode + options for run_qemu.sh (s, n)
+test_hunt() {
+  local m=${1:0:1} n=0 pp t0
+  t_begin H$1
+  if [ -d $F ]; then r10_insmod; else insmod $KO; echo "insmod exit=$?"; echo "modules: $(grep -E '^xlite_gro ' /proc/modules | cut -d' ' -f1,2,6);"; fi
+  echo 5 > /proc/sys/kernel/watchdog_thresh
+  grep -E ' (fr_buffers|fr_frames|fr_delivered|rx_seen|rx_diverted|gro_delivered)([[:space:]]|$)' /proc/kallsyms | awk '{print "hangaddr", $1, $3}'
+  t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt ${HUNT_SECS:-480} ]; do
+    n=$((n + 1)); r10_mode $m 2000 > /dev/null; echo "HROUND $n mode=$m enabled=$(cget enabled) up=$(cut -d' ' -f1 /proc/uptime)"
+    python3 $G/par.py 50 8080 x 20971520 > /dev/null 2>&1 & pp=$!
+    sleep 9; kill -9 $pp; wait $pp 2>/dev/null; sleep 2
+  done
+  t_end PASS "hunt $1: $n starts of 50 downloads, no hang; trips=$(cget trips) lease_expired=$(cget lease_expired)"
+}

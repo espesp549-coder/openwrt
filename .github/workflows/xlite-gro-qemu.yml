@@ -38,7 +38,9 @@ jobs:
           key: rootfs-bullseye-armel-${{ hashFiles('g5/scripts/build_rootfs.sh') }}
           fail-on-cache-miss: true
       - name: Boot image
-        run: bash g5/scripts/make_image.sh > out/image.log 2>&1 || { tail -30 out/image.log; exit 1; }
+        run: |
+          case "$GROUP" in *R10H*|HV*) export G5_BIG1_MB=50 G5_BIG5_MB=20 G5_IMG=1500M ;; esac
+          bash g5/scripts/make_image.sh > out/image.log 2>&1 || { tail -30 out/image.log; exit 1; }
       - name: Boot QEMU
         run: |
           export EXTRA_APPEND="g5group=$GROUP"

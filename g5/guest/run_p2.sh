@@ -604,6 +604,8 @@ case $GRP in
   R10X) r10_setup; run_tests XNOSG XHOLD XTOG ;;
   R10F) r10_setup; run_tests FCK FCOR FUNP FALLOC XTRIP XGEN ;;
   R10M) r10_setup; run_tests MEM ;;
+  R10H?*) r10_setup; test_hunt ${GRP#R10H} ;;   # hang hunt, fake_rmnet topology
+  HV?*) setup_net; test_hunt ${GRP#HV} ;;       # hang hunt, veth topology without fake_rmnet
   R10?*) r10_setup; run_tests ${GRP#R10} ;;   # one test per boot, e.g. R10MA, R10FCOR
   smoke) setup_net; T7_SECS=20 T12_N=5 F2_ROUNDS=3 C2_SECS=10 run_tests 0 1 3 8 9 F2 10 7 12 C2 ;;
   *) echo "unknown group [$GROUP]" ;;

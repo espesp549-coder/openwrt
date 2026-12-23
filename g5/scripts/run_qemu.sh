@@ -13,12 +13,19 @@ qemu-system-arm --version | head -1
 echo "G5 QEMU: MACHINE=${MACHINE:-virt} CPU=${CPU:-cortex-a7}" | tee "$LOG.machine"
 # hang_probe.py: only acts after a soft lockup (samples the PC over the monitor socket)
 MON=$(mktemp -u /tmp/g5mon.XXXXXX); : > "$LOG"
-python3 -I "$(dirname "$0")/hang_probe.py" "$MON" "$LOG" "$(dirname "$K")/System.map" > "$LOG.hang" 2>&1 & HP=$!
-timeout "$TO" qemu-system-arm "${M[@]}" -smp 1 -m 512 -nographic -monitor "unix:$MON,server,nowait" -no-reboot \
+# hang hunt groups (R10H<mode>, HV<mode>): s = without SLUB debugging, n = without the host pauses (jitter.sh)
+HG=${GROUP:-}; HG=${HG%x[0-9]}; HQ=; JP=
+case $HG in *R10H*|HV*)
+  HQ=quick
+  case $HG in *s) APPEND="$APPEND slub_debug=-" ;; esac
+  case $HG in *n) ;; *) rm -f "$LOG.pid"; bash "$(dirname "$0")/jitter.sh" "$LOG.pid" "$LOG" & JP=$! ;; esac ;;
+esac
+python3 -I "$(dirname "$0")/hang_probe.py" "$MON" "$LOG" "$(dirname "$K")/System.map" $HQ > "$LOG.hang" 2>&1 & HP=$!
+timeout "$TO" qemu-system-arm "${M[@]}" -smp 1 -m 512 -nographic -monitor "unix:$MON,server,nowait" -no-reboot -pidfile "$LOG.pid" \
   -kernel "$K" -append "$APPEND" \
   -drive if=none,file="$IMG",format=raw,id=d0,cache=unsafe -device virtio-blk-device,drive=d0 </dev/null 2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}
-kill $HP 2>/dev/null; cat "$LOG.hang"
+kill $HP $JP 2>/dev/null; cat "$LOG.hang"
 echo "qemu exit code: $rc"
 [ $rc = 124 ] && { echo "FAIL: QEMU timed out after $TO (log kept)"; exit 1; }
 grep -q '=== G5 END ===' "$LOG" || { echo "FAIL: no G5 END marker in serial log"; exit 1; }
