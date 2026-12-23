@@ -706,18 +706,20 @@ index 7cf16d4..ff35dd2 100644
  		return finish(err)
 diff --git a/proxy/vless/outbound/ack_linux.go b/proxy/vless/outbound/ack_linux.go
 new file mode 100644
-index 0000000..17b0b9f
+index 0000000..80cf590
 --- /dev/null
 +++ b/proxy/vless/outbound/ack_linux.go
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,190 @@
 +package outbound
 +
 +import (
 +	"bytes"
++	"math"
 +	"net"
 +	"os"
 +	"reflect"
 +	"strconv"
++	"strings"
 +	"sync/atomic"
 +	"syscall"
 +	"time"
@@ -735,25 +737,58 @@ index 0000000..17b0b9f
 +// setting for all connections, and one that brings a video in pieces, or has
 +// just lost a packet, seldom has 60 segments under way: the server waits for
 +// the timer on every round. So these connections ask for their
-+// acknowledgement after each read; downloads stay with the setting.
++// acknowledgement after each read. Downloads stay with the setting, but only
++// while a lot comes in altogether, which is what it is for: a slow one may be
++// a video in one piece.
 +//
 +// XRAY_QUICKACK=off turns this off, on does it on every kernel.
-+var quickAck = platform.NewEnvFlag("xray.quickack").GetValue(func() string { return "" })
++var quickAck = quickAckMode(platform.NewEnvFlag("xray.quickack").GetValue(func() string { return "" }))
++
++func quickAckMode(v string) string {
++	switch v = strings.ToLower(strings.TrimSpace(v)); v {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return "off"
++	case "1", "on", "yes", "true", "enable", "enabled":
++		return "on"
++	}
++	return "" // by itself
++}
 +
 +const delackPath = "/proc/sys/net/ipv4/tcp_delack_seg"
 +
-+var (
-+	delackHeld atomic.Bool  // acknowledgements are being held back
-+	delackNext atomic.Int64 // when to look again (paceClock)
-+)
++const ackFast = 3e6 // bytes/s of all connections: the panel's own limit for holding them back
 +
-+func acksHeld(now time.Time) bool {
-+	if t := delackNext.Load(); paceClock(now) >= t && delackNext.CompareAndSwap(t, paceClock(now.Add(500*time.Millisecond))) {
++// ackWatch is what all connections share.
++type ackWatch struct {
++	next  atomic.Int64 // when to look again (paceClock)
++	bytes atomic.Int64 // since the last look
++	held  atomic.Bool  // acknowledgements are being held back
++	fast  atomic.Bool  // a lot is coming in
++	last  int64        // time of the last look; only for the one that looks
++}
++
++var acks ackWatch
++
++const ackLook = 500 * time.Millisecond
++
++func (w *ackWatch) add(n int64, now time.Time) {
++	w.bytes.Add(n)
++	at, t := paceClock(now), w.next.Load()
++	if at < t || !w.next.CompareAndSwap(t, math.MaxInt64) {
++		return
++	}
++	if el := at - w.last; el > 0 {
++		w.fast.Store(float64(w.bytes.Swap(0))*1e9/float64(el) >= ackFast)
++	}
++	w.last = at
++	held := quickAck != ""
++	if !held {
 +		b, _ := os.ReadFile(delackPath)
 +		n, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
-+		delackHeld.Store(n > 1)
++		held = n > 1
 +	}
-+	return delackHeld.Load()
++	w.held.Store(held)
++	w.next.Store(at + int64(ackLook))
 +}
 +
 +type acker struct {
@@ -767,7 +802,7 @@ index 0000000..17b0b9f
 +// newAcker must be called before anything else uses conn at the same time.
 +func newAcker(conn net.Conn, asked *atomic.Int64) *acker {
 +	switch quickAck {
-+	case "0", "off", "no", "false", "disable", "disabled":
++	case "off":
 +		return nil
 +	case "":
 +		if _, err := os.Stat(delackPath); err != nil {
@@ -857,21 +892,20 @@ index 0000000..17b0b9f
 +	}
 +	a.last = now
 +	a.run += n
-+	if a.run >= paceSustainN && now.Sub(a.since) >= paceSustain {
-+		return // a download
++	acks.add(n, now)
++	if !acks.held.Load() || acks.fast.Load() && a.run >= paceSustainN && now.Sub(a.since) >= paceSustain {
++		return
 +	}
-+	if quickAck != "" || acksHeld(now) {
-+		a.rc.Control(ackNow)
-+	}
++	a.rc.Control(ackNow)
 +}
 +
 +func (c *ackConn) rawTCP() *net.TCPConn { return c.TCPConn }
 diff --git a/proxy/vless/outbound/ack_test.go b/proxy/vless/outbound/ack_test.go
 new file mode 100644
-index 0000000..999c882
+index 0000000..642327d
 --- /dev/null
 +++ b/proxy/vless/outbound/ack_test.go
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,133 @@
 +//go:build linux
 +
 +package outbound
@@ -882,6 +916,7 @@ index 0000000..999c882
 +	"net"
 +	"sync/atomic"
 +	"testing"
++	"time"
 +
 +	utls "github.com/refraction-networking/utls"
 +	"github.com/xtls/xray-core/common/protocol/tls/cert"
@@ -966,6 +1001,42 @@ index 0000000..999c882
 +			t.Fatal(name, n, err, w.ack.run)
 +		}
 +		conn.Close()
++	}
++}
++
++// Slow traffic is always acknowledged at once, fast traffic is recognized
++// within a second, and an idle time in between does not count as speed.
++func TestAckWatch(t *testing.T) {
++	defer func(v string) { quickAck = v }(quickAck)
++	quickAck = "on"
++	var w ackWatch
++	now := paceStart.Add(time.Hour)
++	run := func(rate int64, d time.Duration) {
++		for end := now.Add(d); now.Before(end); now = now.Add(10 * time.Millisecond) {
++			w.add(rate/100, now)
++		}
++	}
++	run(1e6, 3*time.Second)
++	if w.fast.Load() || !w.held.Load() {
++		t.Fatal("slow", w.fast.Load(), w.held.Load())
++	}
++	run(6e6, 1100*time.Millisecond)
++	if !w.fast.Load() {
++		t.Fatal("fast traffic not seen")
++	}
++	run(1e6, 1100*time.Millisecond)
++	if w.fast.Load() {
++		t.Fatal("still fast")
++	}
++	now = now.Add(time.Minute)
++	run(1e6, time.Second)
++	if w.fast.Load() {
++		t.Fatal("idle time")
++	}
++	for in, want := range map[string]string{"": "", "auto": "", "On ": "on", "0": "off", "1": "on", "off": "off"} {
++		if got := quickAckMode(in); got != want {
++			t.Fatal(in, got)
++		}
 +	}
 +}
 diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
@@ -1957,16 +2028,17 @@ index 2496d5e..e569197 100644
  
 diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
 new file mode 100644
-index 0000000..3845890
+index 0000000..bd1832f
 --- /dev/null
 +++ b/proxy/vless/outbound/warm.go
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,512 @@
 +package outbound
 +
 +import (
 +	"context"
 +	"strconv"
 +	"sync"
++	"sync/atomic"
 +	"time"
 +
 +	"github.com/xtls/xray-core/common/net"
@@ -2020,6 +2092,7 @@ index 0000000..3845890
 +	warmSealed    = 1 // most spares with TLS or REALITY: a wasted handshake costs real CPU time
 +	warmDialLimit = 16 * time.Second
 +	hedgeMin      = 250 * time.Millisecond
++	hedgeMost     = 6 // second dials at a time: when all are late, more of them make it worse
 +)
 +
 +// warmConn is one dial, finished or not. conn, err and took are set before done
@@ -2074,6 +2147,7 @@ index 0000000..3845890
 +	disabled bool
 +	timer    *time.Timer
 +	dialer   internet.Dialer // of the last request, for probe
++	hedges   atomic.Int32    // second dials under way
 +	pace     *pacer
 +}
 +
@@ -2155,8 +2229,17 @@ index 0000000..3845890
 +		case <-otherDone():
 +			c, other = other, c
 +		case <-fire:
++			if p.hedges.Add(1) > hedgeMost {
++				p.hedges.Add(-1)
++				fire = time.After(hedgeMin)
++				continue
++			}
 +			fire = nil
 +			other = again()
++			go func(c *warmConn) {
++				<-c.done
++				p.hedges.Add(-1)
++			}(other)
 +			continue
 +		case <-ctx.Done():
 +			p.keep(c)
@@ -2554,10 +2637,10 @@ index 0000000..c02d549
 +func setWindow(c *net.TCPConn, w int) { c.SetReadBuffer(w) }
 diff --git a/proxy/vless/outbound/warm_test.go b/proxy/vless/outbound/warm_test.go
 new file mode 100644
-index 0000000..9fb6e83
+index 0000000..0aefcb5
 --- /dev/null
 +++ b/proxy/vless/outbound/warm_test.go
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,361 @@
 +package outbound
 +
 +import (
@@ -2875,6 +2958,48 @@ index 0000000..9fb6e83
 +	}
 +	if n := d.dials.Load(); n > 53 {
 +		t.Errorf("%d dials for 50 requests", n)
++	}
++}
++
++// When every dial is late, only a few get a second one at a time, and the count
++// goes back once they are done.
++func TestHedgeLimit(t *testing.T) {
++	p, d, _, dial := setup(t, 10*time.Second, 0)
++	var late atomic.Bool
++	d.delay = func(int32) (time.Duration, error) {
++		if late.Load() {
++			return 700 * time.Millisecond, nil
++		}
++		return 20 * time.Millisecond, nil
++	}
++	c, err := dial(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.Close()
++	late.Store(true)
++	before := d.dials.Load()
++	var wg sync.WaitGroup
++	for range 40 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			c, err := dial(context.Background())
++			if err != nil {
++				t.Error(err)
++				return
++			}
++			c.Close()
++		}()
++	}
++	wg.Wait()
++	// 40 requests, their spares, and two rounds of second dials at most
++	if n := d.dials.Load() - before; n > 40+int32(warmMax)+2*hedgeMost {
++		t.Fatal("dials:", n)
++	}
++	time.Sleep(time.Second)
++	if n := p.hedges.Load(); n != 0 {
++		t.Fatal("still counted:", n)
 +	}
 +}
 diff --git a/transport/internet/httpupgrade/dialer.go b/transport/internet/httpupgrade/dialer.go

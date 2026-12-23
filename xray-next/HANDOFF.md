@@ -15,7 +15,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `bench/` | The simulators and measuring scripts |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `6a9c07034457f67d07bd1750bdb06cd16b2b376f796d7d3e862eae7f2578c44f`.
+Go 1.24.7. The result must have sha256 `2e72ecf6f75ee5b8b4f03937b778cffe50a761a25332ce5e82a0b5581d5bb2dd`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -58,9 +58,13 @@ is worse: weak link 4.7 / 4.7 (cubic 2.1 / 2.0), another device downloading 16.5
 Held acknowledgements: the panel's "TCP boost" sets `tcp_delack_seg=60` above 24 Mbit/s and takes it back below 8, for all
 connections. High quality reels switch it on for 5 to 30 s. With 0.1 % loss, 65 s of reels, in the virtual machine with a
 kernel patched to hold them (`bench/vm/holdacks.py`), stalls with normal ACKs / held / held and this build: httpupgrade and
-tcp, 19 runs each, 5.6 / 7.9 / 5.9 s; httpupgrade over TLS, 8 runs each, 6.6 / 9.8 / 8.2 s (the host was short of CPU). No loss:
-no difference seen. Downloads keep the held ACKs after their first 3 s; same speed. Below TLS the socket itself is wrapped
+tcp, 24 runs each, 5.7 / 7.1 / 5.9 s (single batches of 5 contradict each other); httpupgrade over TLS, 8 runs each, 6.6 / 9.8 / 8.2 s (the host was short of CPU). No loss:
+no difference seen. Downloads keep the held ACKs after their first 3 s, but only while all connections
+together bring 3 MB/s or more: a slow one may be a video in one piece. No change of speed was measured there. Below TLS the socket itself is wrapped
 (`ackConn`), because TLS waits inside a record.
+
+Second dials (hedges) are limited to 6 at a time (`hedgeMost`). Without the limit a storm of TLS connections had 2.5 times
+the sockets and 1.6 times the memory of the original; with it both are like the original (`bench/soak_tls.py`).
 
 ## Known limits
 - The first 3 s of a big download are not limited: the ping rises for that long. The same goes for downloads in many
