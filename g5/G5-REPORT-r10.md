@@ -1,6 +1,6 @@
 # xlite_gro r10.2: G0 and G5 report
 
-**Verdict: NOT ready for the router.** G0 passes and no file ever had wrong bytes, but the test system can hang when
+**Verdict: NOT ready for the router.** G0 passes and every file that arrived complete matched its sha256, but the test system can hang when
 50 downloads start at once with the module on, the cause is not known, and the mode checks did not pass.
 
 All tests ran on GitHub Actions in QEMU (TCG, one vCPU). Nothing was loaded on a router.
@@ -76,7 +76,8 @@ Each cell: Mbit/s / segments per skb / CPU ms per MB. Runners differ in speed.
 | E | 48 / 10.5 / 174 | 27 / 10.5 / 307 | 30 / 9.4 / 274 | 50, 50, 50 | 1 (lease) |
 
 - The 16 slow downloads matched 16/16 in every run that finished.
-- The 13 misses in r8 x2 all have 0 bytes and "connection reset".
+- The 13 misses in r8 x2 (during the hang): 11 have 0 bytes and "connection reset", 1 has 0 bytes and "no data for 300 s",
+  and 1 stopped at 2198400 of 20971520 bytes with "no data for 300 s". The bytes of that partial file were not checked.
 - Trips and the lease did their job: the module switched itself off. But a round that ran with it off is no evidence for the merge path.
 - Gain: B did 1 GB at 71, 95, 101 and 92 Mbit/s over four runs, A at 41 to 77, Z at 38 and 55 in the last two runs.
   `mg_any`, `run_due` and `ackf` show no gain; D and E were slower than Y (module off) in this run.
