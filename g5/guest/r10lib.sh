@@ -50,6 +50,7 @@ r10_insmod() {   # loaded once per boot, after fake_rmnet (mg looks rmnet_rx_han
   lsmod | grep -q '^xlite_gro ' && return 0
   echo "ko sha256: $(sha256sum $KO)"
   insmod $KO lanname=bridge0; echo "insmod exit=$?"
+  echo "modules: $(grep -E '^(xlite_gro|fake_rmnet) ' /proc/modules | cut -d' ' -f1,2,6 | tr '\n' ';')"
 }
 # panel values (history/HISTORY.md), then the mode; hold: hold_us during the download
 r10_mode() {  # r10_mode <A..E> [hold_us]
