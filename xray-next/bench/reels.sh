@@ -7,7 +7,7 @@ export PIECE PHASE GAP BG QUEUE_MS UP_MBIT VARY VLOW WANDER; L=$(mktemp -d); tra
 for i in $(seq 50); do ip -n xsrv addr show ts0 2>/dev/null | grep -q 10.99.0.2 && break; sleep .1; done; sleep .3
 ip netns exec xsrv sysctl -qw net.ipv4.tcp_wmem="4096 65536 8388608" net.ipv4.tcp_congestion_control=${CC:-cubic} 
 ip netns exec xsrv python3 reelsrv.py >/dev/null 2>&1 &
-ip netns exec xsrv ../stock.amd run -c srv.json > $L/srv 2>&1 &
+ip netns exec xsrv ../stock.amd run -c ${SRVC:-srv.json} > $L/srv 2>&1 &
 sleep 1; GOMAXPROCS=1 GOGC=400 $1 run -c new.json > $L/new 2>&1 &
 sleep 2; timeout $(($3+25)) python3 reels.py $((21000+$2)) $3 $4 2>${ELOG:-/dev/null} | tail -${TAILN:-1}
 grep -aE '^PACE' $L/new > ${LOG:-/dev/null}; grep -aE '^panic|^fatal' $L/new
