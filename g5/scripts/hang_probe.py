@@ -6,7 +6,7 @@ Runs beside QEMU. Does nothing until the guest reports a soft lockup. Then, thro
    printed as "hangaddr <addr> <name>"), so the rates show what the hang is busy with.
 quick: ends QEMU right after that. Otherwise it ends QEMU when the guest printed nothing but stall lines for
 10 more minutes. The job fails either way (no G5 END)."""
-import bisect, re, socket, sys, time
+import bisect, re, socket, subprocess, sys, time
 sock, log, smap = sys.argv[1:4]
 quick = len(sys.argv) > 4 and sys.argv[4] == 'quick'
 syms, data = [], {}
@@ -121,14 +121,39 @@ def host():
     except OSError as e:
         print('HANGHOST error', e, flush=True)
     return h
+def profile():
+    """where the vCPU thread of QEMU spends its time: file offsets in the binary (perf) and call stacks (gdb)"""
+    import collections, os
+    pid = open(log + '.pid').read().strip()
+    tid = max(os.listdir('/proc/%s/task' % pid), key=lambda x: int(open('/proc/%s/task/%s/stat' % (pid, x)).read().rsplit(')', 1)[1].split()[11]))
+    maps = []
+    for l in open('/proc/%s/maps' % pid):
+        f = l.split()
+        a, b = (int(x, 16) for x in f[0].split('-'))
+        maps.append((a, b, int(f[2], 16), os.path.basename(f[5]) if len(f) > 5 else 'anon'))
+    def where(ip):
+        for a, b, o, n in maps:
+            if a <= ip < b:
+                return 'jit' if n == 'anon' else '%s:%x' % (n, ip - a + o)
+        return 'kernel'
+    run = lambda c: subprocess.run(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors='replace')
+    run(['sudo', 'perf', 'record', '-q', '-F', '999', '-t', tid, '-o', '/tmp/hang.perf', '--', 'sleep', '3'])
+    ips = [int(x, 16) for x in run(['sudo', 'perf', 'script', '-F', 'ip', '-i', '/tmp/hang.perf']).split() if re.fullmatch(r'[0-9a-f]{6,16}', x)]
+    c = collections.Counter(where(x) for x in ips)
+    print('HANGPERF samples=%d %s' % (len(ips), ' '.join('%s=%d' % x for x in c.most_common(150))), flush=True)
+    for _ in range(6):
+        o = run(['sudo', 'gdb', '-p', tid, '-batch', '-nx', '-ex', 'bt 14'])
+        print('HANGBT ' + ' '.join(where(int(x, 16)) for x in re.findall(r'^#\d+\s+0x([0-9a-f]+) in', o, re.M)), flush=True)
 def guard(f, *a):
     try:
         return f(*a)
-    except (OSError, IndexError) as e:
+    except (OSError, IndexError, subprocess.SubprocessError) as e:
         print('HANGPROBE error', repr(e), flush=True)
 k = 0
 for wait in (0, 15 if quick else 60):
     time.sleep(wait)
+    if quick and k:
+        guard(profile)
     c0, h0 = guard(counters), guard(host)
     for _ in range(15):
         guard(sample, k)
