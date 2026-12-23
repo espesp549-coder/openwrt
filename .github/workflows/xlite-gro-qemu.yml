@@ -10,7 +10,8 @@ on:
       limit: {type: string, required: true}
 jobs:
   qemu:
-    runs-on: ubuntu-22.04
+    # hang hunt option q: the newer QEMU (8.2) of ubuntu-24.04; everything else uses 6.2
+    runs-on: ${{ contains(matrix.group, 'q') && 'ubuntu-24.04' || 'ubuntu-22.04' }}
     timeout-minutes: 160
     strategy:
       fail-fast: false

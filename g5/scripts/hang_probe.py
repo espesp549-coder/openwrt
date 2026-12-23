@@ -82,6 +82,25 @@ def sample(k):
     fr = [name(x) for x in words(sp, min(2048, ((sp | 0x1fff) + 1 - sp) // 4))]
     fr = [f for i, f in enumerate(fr) if f and (i == 0 or f != fr[i - 1])]
     print('HANGPROBE %d pc=%s lr=%s stack=%s' % (k, name(v[15]) or hex(v[15]), name(v[14]) or hex(v[14]), ' '.join(fr)), flush=True)
+def host():
+    """what QEMU itself does: its translator counters, CPU time per thread, and the runner's idle/steal time"""
+    h = {'t': time.time()}
+    for l in cmd('info jit').splitlines():
+        m = re.match(r'\s*(TB count|TB flush count|TB invalidate count|TLB full flushes|TLB partial flushes|TLB elided flushes|gen code size)\s+(\d+)', l)
+        if m:
+            h[m.group(1).replace(' ', '_')] = int(m.group(2))
+    try:
+        pid = open(log + '.pid').read().strip()
+        import os
+        for th in os.listdir('/proc/%s/task' % pid):
+            f = open('/proc/%s/task/%s/stat' % (pid, th)).read().rsplit(')', 1)
+            v = f[1].split()
+            h['cpu%%_%s_%s' % (f[0].split('(', 1)[1].replace(' ', '_'), th)] = int(v[11]) + int(v[12])
+        v = [int(x) for x in open('/proc/stat').readline().split()[1:]]
+        h['host_idle%'], h['host_steal%'] = v[3], v[7]
+    except OSError as e:
+        print('HANGHOST error', e, flush=True)
+    return h
 def guard(f, *a):
     try:
         return f(*a)
@@ -90,15 +109,19 @@ def guard(f, *a):
 k = 0
 for wait in (0, 15 if quick else 60):
     time.sleep(wait)
-    c0 = guard(counters)
+    c0, h0 = guard(counters), guard(host)
     for _ in range(15):
         guard(sample, k)
         k += 1
         time.sleep(0.3)
-    c1 = guard(counters)
+    c1, h1 = guard(counters), guard(host)
     if c0 and c1:
         dt = c1['t'] - c0['t']
         print('HANGRATE over %.1fs, per second: %s' % (dt, ' '.join('%s=%.0f' % (n, ((c1[n] - c0[n]) & 0xffffffff) / dt) for n in c1 if n != 't')), flush=True)
+    if h0 and h1:
+        dt = h1['t'] - h0['t']
+        print('HANGHOST over %.1fs, per second (cpu%%: 100 = one host CPU): %s' % (dt, ' '.join('%s=%.0f' % (n, (h1[n] - h0.get(n, 0)) / dt) for n in h1 if n != 't')), flush=True)
+        print('HANGHOST totals: %s' % ' '.join('%s=%d' % (n, v) for n, v in h1.items() if n[0] in 'Tg'), flush=True)
 if not quick:
     n = real(lines())
     t = time.time()

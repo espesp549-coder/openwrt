@@ -362,7 +362,7 @@ test_hunt() {
   echo 5 > /proc/sys/kernel/watchdog_thresh
   grep -E ' (fr_buffers|fr_frames|fr_delivered|rx_seen|rx_diverted|gro_delivered)([[:space:]]|$)' /proc/kallsyms | awk '{print "hangaddr", $1, $3}'
   t0=$(date +%s)
-  while [ $(( $(date +%s) - t0 )) -lt ${HUNT_SECS:-480} ]; do
+  while [ $(( $(date +%s) - t0 )) -lt ${HUNT_SECS:-600} ]; do
     n=$((n + 1)); r10_mode $m 2000 > /dev/null; x=
     case $1 in ?*d*) x=$(r10_get - http://10.0.0.1:8080/big1g.bin big1g.bin | cut -d' ' -f1-3); r10_mode $m 2000 > /dev/null ;; ?*c*) cat /srv/g5/big1g.bin > /dev/null ;; esac
     echo "HROUND $n mode=$m enabled=$(cget enabled) up=$(cut -d' ' -f1 /proc/uptime) free=$(awk '/^MemFree/{print $2}' /proc/meminfo) $x"
