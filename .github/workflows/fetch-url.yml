@@ -59,7 +59,7 @@ jobs:
           set -e
           tag="fetch-$(date +%s)"
           files=$(find dl -maxdepth 1 -type f)
-          [ -z "$files" ] && { echo "nothing downloaded"; exit 1; }
+          [ -z "$files" ] && { echo "no URLs to fetch yet (idle run) — nothing to publish"; exit 0; }
           gh release create "$tag" $files -R "${{ github.repository }}" \
             -t "$tag" -n "Auto-fetched files. Download the assets below."
           echo "=============================================="
