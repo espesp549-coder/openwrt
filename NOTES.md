@@ -150,3 +150,21 @@ STILL PENDING (unchanged): step 1 DONE and zip sent to owner ($S/out/xlite-step1
 - RECOMMENDED next (no crypto, definitive): dump mtd6 boot (0xa40000=10.75MB, <30MB uploads directly):
   `dd if=/dev/mtdblock6 of=/tmp/www/boot.bin` on a rooted device -> that IS the kernel; compare checked funcs.
 - Tools: $S/decfw/findkey2.py, decrypt_spk.py, dec_APPL.bin / APPL_sub2.bin cached. $S/fw2 has 12.06.11 NAS spk.
+
+## 2026-12-23 (cont-3): 2018 build dates decrypted (headers, via AES key)
+Decrypted chunk0 + APPL sub-chunk headers of each firmware (XOR-key recovered per file, AES sub-headers):
+| ver | revision | build date | note |
+|-----|----------|-----------|------|
+| 12.05.05.00 | r3331 | 2018/07/25 | GenericNA; source earlier gave BYTE-IDENTICAL module |
+| 12.06.02.00 | r3479 | 2018/10/10 | Telstra |
+| 12.06.03.00 | r3480 | 2018/10/12 | OWNER'S device (uname msm 201810121151 => 2018/10/12 11:51 = r3480) |
+| 12.06.11.00 | r3831 | 2020/01/24 | the 2020 build (minority ~5%) |
+=> All main 2018 builds cluster r3331..r3480 (Jul-Oct 2018). 12.06.02(r3479) & 12.06.03(r3480) are 2 days
+   apart = same kernel. 12.05.05 confirmed same checked-funcs by source. So GRO's checked functions are the
+   same across the 2018 line (95% of devices). Self-check protects the 2020 minority.
+Download base (confirmed live): https://www.downloads.netgear.com/files/GDC/
+  MR1100/MR1100-100NAS_23113828_NTG9x50C_12.05.05.00_00_GenericNA_01.02.secc.spk
+  MR1100-100EUS/MR1100-100EUS_23113509_NTG9x50C_12.06.03.00_00_Generic_05.01.secc.spk
+  MR1100-1TLAUS/MR1100-1TLAUS_23113199_NTG9x50C_12.06.02.00_00_TELSTRA_04.04.secc.spk
+  (Ooredoo variant dir MR1100-1RDMES/ exists but exact 2018 filename not yet found; GPL src on archive.org)
+Early-2018 10.x builds (10.16.04/10.20.05/10.25.01) exist but are pre-12.x; verify separately if any customer has them.
