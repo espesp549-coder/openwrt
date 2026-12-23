@@ -12,6 +12,7 @@ QEMU speed and CPU figures are only a hint, not a measurement of the device.
 | File | sha256 |
 |---|---|
 | `xlite_gro.ko` (device build, G0 and fast loop agree) | `71ab193a1a57c3aee93cc2803d8a0ed776804c484aa8c4a7ebc4f4a798ddf8f8` |
+| `precheck.sh` (run it before insmod) | `4aef81b69525e4d981bf25ac69639937ebff3dc69e55f3887a2d2af1ffb17435` |
 
 The packet path is the same as in r10.2. The check at load is the one of r9kc, unchanged (`xlite_gro_kcheck.h`): kernel release, the code of
 each listed function, and the 524 options the headers mention. The build date and fixed addresses no longer matter.
@@ -37,6 +38,8 @@ and constants, 179 unnoticed in address words.
 ### Runs
 
 G0 [51417921570](https://github.com/espesp549-coder/openwrt/actions/runs/51417921570): PASS, text match 99.99%, G4 PASS, table same as in the repository.
+G0 again, only to print `precheck.sh`: [51423995110](https://github.com/espesp549-coder/openwrt/actions/runs/51423995110), PASS, same module sha256.
+`precheck.sh` accepts the options of the four kernel files and refuses a changed one (run here with dash, not on a router).
 Fast loop [51415799972](https://github.com/espesp549-coder/openwrt/actions/runs/51415799972), source `9720f1c`: harness, smoke and R10Q PASS; **20 of 25 full groups PASS, 5 FAIL.**
 
 | FAIL | Why |
