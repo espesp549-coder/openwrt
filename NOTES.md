@@ -133,3 +133,20 @@ NEXT (when a device blob arrives):
 BLOCKED / DO NOT: cloning leonzdev/mr6500 was denied by auto-mode classifier [Undermining Oversight] - do not retry or route around it. Tool repo pentestpartners/defcon27-4grouters is cloned at /home/user/pentestpartners/defcon27-4grouters (keys blank).
 
 STILL PENDING (unchanged): step 1 DONE and zip sent to owner ($S/out/xlite-step1-result.zip; do not commit to public repo). PR #2 and #3 draft - do not merge. r10.2 waits for the other session. xup, auto-start (3 routers same uname -v, 14 days), Xray sim: later. Scheduled check-in trig_016Pqpypw2uheNRH9UtXyQDn.
+
+## 2026-12-23 (cont-2): AES key recovered; full structure decrypted; kernel body behind inner layer
+- bins.tgz from owner's rooted 12.06.03 device -> AES-256 key found+VERIFIED in bext/usr/bin/NetgearWebApp @0xa1900.
+  KEY VALUE NOT STORED IN REPO (secret). Re-find: python3 $S/decfw/findkey2.py bext/usr/bin/NetgearWebApp
+- 12.06.11 NAS fully mapped (AES-ECB decrypts ALL headers):
+  top chunks: BOOT(sbl 358K), SPLA, MODM(modem 36M), APPL(55M), HDAT(15M, decrypts clean but no kernel), FILE.
+  APPL has 3 sub-chunks (type+ver readable): APBL(LK/aboot) | SYST(rootfs, size 0x2ea7b4a) | APPS(6M).
+  All build "NTG9X50C_12.06.11.00 r3831 ntgrbc-fwbuild4 2020/01/24 17:46:40".
+- Scheme proven: body XOR'd with a 1024-byte keystream that is a per-chunk ROTATION of a base key
+  (APPL_key == rotate(BOOT_key, -1) EXACT; rotation = (chunk_len-0x190)%32). Sub-chunk HEADERS are AES-ECB
+  (0x190, telltale=AES(0) padding). LK/aboot body decrypts to clean readable code (XOR only).
+- BLOCKER: SYST/APPS bodies stay high-entropy after XOR + AES(ECB/CBC/CTR/CFB/OFB, all IVs). Inner layer
+  (unknown compression or 2nd key) - NOT statistically recoverable. Linux 3.18.31 zImage NOT extracted; it
+  likely lives in mtd6 "boot" partition, not plainly in these chunks.
+- RECOMMENDED next (no crypto, definitive): dump mtd6 boot (0xa40000=10.75MB, <30MB uploads directly):
+  `dd if=/dev/mtdblock6 of=/tmp/www/boot.bin` on a rooted device -> that IS the kernel; compare checked funcs.
+- Tools: $S/decfw/findkey2.py, decrypt_spk.py, dec_APPL.bin / APPL_sub2.bin cached. $S/fw2 has 12.06.11 NAS spk.
