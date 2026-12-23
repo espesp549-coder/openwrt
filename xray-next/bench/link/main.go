@@ -2,6 +2,7 @@
 package main
 
 import (
+	"io"
 	"log"
 	"math"
 	"math/rand/v2"
@@ -57,11 +58,14 @@ func slotRand(seed uint64, now time.Time) float64 {
 var started = time.Now()
 var began = started.Add(-time.Duration(num("PHASE", 0) * 1e9))
 
-func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
+func pipe(from io.Reader, to *os.File, seen func([]byte), d time.Duration, loss float64, rate float64) {
 	ch := make(chan pkt, 40000)
 	go func() {
 		for p := range ch {
 			time.Sleep(time.Until(p.at))
+			if seen != nil {
+				seen(p.b)
+			}
 			to.Write(p.b)
 		}
 	}()
@@ -129,6 +133,11 @@ func main() {
 	run("ip", "-n", ns, "link", "set", "ts0", "up")
 	run("ip", "-n", ns, "link", "set", "lo", "up")
 	d := time.Duration(ms * float64(time.Millisecond))
-	go pipe(a, b, d, loss, num("UP_MBIT", rate))
-	pipe(b, a, d, loss, rate)
+	if os.Getenv("DELACK") != "" {
+		da := newDelack(a)
+		go pipe(da, b, nil, d, loss, num("UP_MBIT", rate))
+		pipe(b, a, da.down, d, loss, rate)
+	}
+	go pipe(a, b, nil, d, loss, num("UP_MBIT", rate))
+	pipe(b, a, nil, d, loss, rate)
 }

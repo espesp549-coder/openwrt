@@ -18,7 +18,7 @@
 | النواة | sha256 |
 |---|---|
 | الأصلية | `383a56337e8965465ef0467afd46c93fee939ac1d6ad5adc3ff498134e48ed33` |
-| الجديدة | `997fc069acb6db052fa8629fc871ad3554402187164987d7f3108c1c340358ba` |
+| الجديدة | `6a9c07034457f67d07bd1750bdb06cd16b2b376f796d7d3e862eae7f2578c44f` |
 
 النواة القديمة تتجاهل المتغيرات الجديدة بلا خطأ، يعني الزر يبين شغّال وما يسوي شي. لهذا اعرض الأزرار الجديدة بس إذا النواة جديدة.
 
@@ -110,6 +110,7 @@
 | `XRAY_LOWPING_MS` | رقم ms | تلقائي (نص البنك الأساسي، بين 30 و 80) | 5 إلى 1000 | يرجع تلقائي |
 | `XRAY_PREWARM` | عدد | 4 | 0 إلى 16، و0 = إطفاء | يرجع 4 |
 | `XRAY_HEDGE_MS` | رقم ms | 900 | 0 إلى 10000، و0 = إطفاء | يرجع 900 |
+| `XRAY_QUICKACK` | تلقائي/off/on | تلقائي: يشتغل بس وقت ما زر "تسريع TCP" يحجز ردود التأكيد (`tcp_delack_seg` أكبر من 1) | | `on` |
 | `XRAY_CHACHA_FIRST` | تشغيل/إطفاء | شغّال على ARM | | يبقى شغّال |
 
 ### مفاتيح للوضع المتقدم أو لحل المشاكل
@@ -290,7 +291,7 @@ const d={conns:num(down,'spliced'),active:num(down,'active'),bytes:num(down,'byt
 ### زر "وضع الأمان" (لحل المشاكل)
 يطفي كل الإضافات الجديدة اللي إلها مفتاح، ويخلي الزيرو كوبي الأصلي:
 ```
-XRAY_LOWPING=off XRAY_PREWARM=0 XRAY_HEDGE_MS=0 XRAY_DIRECT_COPY=off XRAY_CHACHA_FIRST=off
+XRAY_LOWPING=off XRAY_PREWARM=0 XRAY_HEDGE_MS=0 XRAY_DIRECT_COPY=off XRAY_CHACHA_FIRST=off XRAY_QUICKACK=off
 ```
 إذا بقت المشكلة بعده، الحل ترجيع النواة القديمة، لأن ب4 و ب5 و ب7 (الحسابات) و ب8 ما إلها مفاتيح.
 

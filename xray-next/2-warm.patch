@@ -704,8 +704,272 @@ index 7cf16d4..ff35dd2 100644
  	done(err)
  	if err != nil {
  		return finish(err)
+diff --git a/proxy/vless/outbound/ack_linux.go b/proxy/vless/outbound/ack_linux.go
+new file mode 100644
+index 0000000..17b0b9f
+--- /dev/null
++++ b/proxy/vless/outbound/ack_linux.go
+@@ -0,0 +1,156 @@
++package outbound
++
++import (
++	"bytes"
++	"net"
++	"os"
++	"reflect"
++	"strconv"
++	"sync/atomic"
++	"syscall"
++	"time"
++	"unsafe"
++
++	"github.com/xtls/xray-core/common/platform"
++	httpheader "github.com/xtls/xray-core/transport/internet/headers/http"
++	"github.com/xtls/xray-core/transport/internet/httpupgrade"
++	"github.com/xtls/xray-core/transport/internet/stat"
++	"golang.org/x/sys/unix"
++)
++
++// Qualcomm's kernels can hold acknowledgements back until tcp_delack_seg (up
++// to 60) segments have come. That saves work in big downloads, but it is a
++// setting for all connections, and one that brings a video in pieces, or has
++// just lost a packet, seldom has 60 segments under way: the server waits for
++// the timer on every round. So these connections ask for their
++// acknowledgement after each read; downloads stay with the setting.
++//
++// XRAY_QUICKACK=off turns this off, on does it on every kernel.
++var quickAck = platform.NewEnvFlag("xray.quickack").GetValue(func() string { return "" })
++
++const delackPath = "/proc/sys/net/ipv4/tcp_delack_seg"
++
++var (
++	delackHeld atomic.Bool  // acknowledgements are being held back
++	delackNext atomic.Int64 // when to look again (paceClock)
++)
++
++func acksHeld(now time.Time) bool {
++	if t := delackNext.Load(); paceClock(now) >= t && delackNext.CompareAndSwap(t, paceClock(now.Add(500*time.Millisecond))) {
++		b, _ := os.ReadFile(delackPath)
++		n, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
++		delackHeld.Store(n > 1)
++	}
++	return delackHeld.Load()
++}
++
++type acker struct {
++	rc    syscall.RawConn
++	asked *atomic.Int64 // see paceFlow
++	since time.Time
++	last  time.Time
++	run   int64
++}
++
++// newAcker must be called before anything else uses conn at the same time.
++func newAcker(conn net.Conn, asked *atomic.Int64) *acker {
++	switch quickAck {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return nil
++	case "":
++		if _, err := os.Stat(delackPath); err != nil {
++			return nil
++		}
++	}
++	tcp, sealed := rawTCP(conn)
++	if tcp == nil {
++		return nil
++	}
++	rc, err := tcp.SyscallConn()
++	if err != nil {
++		return nil
++	}
++	a := &acker{rc: rc, asked: asked}
++	if sealed {
++		// TLS waits below its records: the reads that count are its own.
++		if inner := innerConn(conn); inner != nil && *inner == net.Conn(tcp) {
++			*inner = &ackConn{tcp, a}
++		}
++		return nil
++	}
++	return a
++}
++
++// ackConn is the socket below a TLS connection.
++type ackConn struct {
++	*net.TCPConn
++	ack *acker
++}
++
++func (c *ackConn) Read(b []byte) (int, error) {
++	n, err := c.TCPConn.Read(b)
++	if n > 0 {
++		c.ack.got(int64(n))
++	}
++	return n, err
++}
++
++// innerConn finds where the TLS connection in conn keeps the one below it: the
++// field "conn" of crypto/tls, uTLS and REALITY alike. nil if there is none.
++func innerConn(conn net.Conn) *net.Conn {
++	for range 8 {
++		switch c := conn.(type) {
++		case *stat.CounterConnection:
++			conn = c.Connection
++		case *httpheader.Conn:
++			conn = c.Conn
++		case *httpupgrade.ConnRF:
++			conn = c.Conn
++		case interface{ NetConn() net.Conn }:
++			if _, ok := conn.(interface{ Handshake() error }); !ok {
++				conn = c.NetConn()
++				continue
++			}
++			v := reflect.ValueOf(conn)
++			for range 4 {
++				if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
++					return nil
++				}
++				v = v.Elem()
++				if f := v.FieldByName("conn"); f.IsValid() && f.CanAddr() && f.Type() == reflect.TypeFor[net.Conn]() {
++					return (*net.Conn)(unsafe.Pointer(f.UnsafeAddr()))
++				}
++				if v = v.FieldByName("Conn"); !v.IsValid() {
++					return nil
++				}
++			}
++			return nil
++		default:
++			return nil
++		}
++	}
++	return nil
++}
++
++func ackNow(fd uintptr) { unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_QUICKACK, 1) }
++
++// got is told of every read, by the goroutine that reads.
++func (a *acker) got(n int64) {
++	if a == nil {
++		return
++	}
++	now := time.Now()
++	if now.Sub(a.last) > pacePause || a.asked.Load() > paceClock(a.since) {
++		a.since, a.run = now, 0
++	}
++	a.last = now
++	a.run += n
++	if a.run >= paceSustainN && now.Sub(a.since) >= paceSustain {
++		return // a download
++	}
++	if quickAck != "" || acksHeld(now) {
++		a.rc.Control(ackNow)
++	}
++}
++
++func (c *ackConn) rawTCP() *net.TCPConn { return c.TCPConn }
+diff --git a/proxy/vless/outbound/ack_test.go b/proxy/vless/outbound/ack_test.go
+new file mode 100644
+index 0000000..999c882
+--- /dev/null
++++ b/proxy/vless/outbound/ack_test.go
+@@ -0,0 +1,96 @@
++//go:build linux
++
++package outbound
++
++import (
++	"context"
++	gotls "crypto/tls"
++	"net"
++	"sync/atomic"
++	"testing"
++
++	utls "github.com/refraction-networking/utls"
++	"github.com/xtls/xray-core/common/protocol/tls/cert"
++	"github.com/xtls/xray-core/transport/internet/httpupgrade"
++	"github.com/xtls/xray-core/transport/internet/reality"
++	"github.com/xtls/xray-core/transport/internet/stat"
++	"github.com/xtls/xray-core/transport/internet/tls"
++)
++
++// The socket below TLS is wrapped, stays findable, and the connection still works.
++func TestAckerBelowTLS(t *testing.T) {
++	defer func(v string) { quickAck = v }(quickAck)
++	quickAck = "on"
++	c, k := cert.MustGenerate(nil).ToPEM()
++	pair, err := gotls.X509KeyPair(c, k)
++	if err != nil {
++		t.Fatal(err)
++	}
++	l, err := gotls.Listen("tcp", "127.0.0.1:0", &gotls.Config{Certificates: []gotls.Certificate{pair}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	go func() {
++		for {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				b := make([]byte, 100)
++				for {
++					n, err := c.Read(b)
++					if err != nil {
++						return
++					}
++					c.Write(b[:n])
++				}
++			}()
++		}
++	}()
++	for name, wrap := range map[string]func(net.Conn) net.Conn{
++		"tls": func(c net.Conn) net.Conn {
++			return &tls.Conn{Conn: gotls.Client(c, &gotls.Config{InsecureSkipVerify: true})}
++		},
++		"utls": func(c net.Conn) net.Conn {
++			return &tls.UConn{UConn: utls.UClient(c, &utls.Config{InsecureSkipVerify: true}, utls.HelloChrome_Auto)}
++		},
++		"reality": func(c net.Conn) net.Conn {
++			return &reality.UConn{UConn: utls.UClient(c, &utls.Config{InsecureSkipVerify: true}, utls.HelloChrome_Auto)}
++		},
++	} {
++		raw, err := net.Dial("tcp", l.Addr().String())
++		if err != nil {
++			t.Fatal(err)
++		}
++		conn := wrap(raw)
++		if err := conn.(interface {
++			HandshakeContext(context.Context) error
++		}).HandshakeContext(context.Background()); err != nil {
++			t.Fatal(name, err)
++		}
++		var outer net.Conn = &stat.CounterConnection{Connection: &httpupgrade.ConnRF{Conn: conn}}
++		var asked atomic.Int64
++		if newAcker(outer, &asked) != nil {
++			t.Fatal(name, "TLS must not be acknowledged from above")
++		}
++		inner := innerConn(outer)
++		if inner == nil {
++			t.Fatal(name, "not found")
++		}
++		w, ok := (*inner).(*ackConn)
++		if !ok {
++			t.Fatalf("%s: not wrapped: %T", name, *inner)
++		}
++		if tcp, sealed := rawTCP(outer); tcp != raw.(*net.TCPConn) || !sealed {
++			t.Fatal(name, "the socket is not found any more")
++		}
++		b := make([]byte, 100)
++		conn.Write([]byte("hello"))
++		if n, err := conn.Read(b); err != nil || string(b[:n]) != "hello" || w.ack.run == 0 {
++			t.Fatal(name, n, err, w.ack.run)
++		}
++		conn.Close()
++	}
++}
 diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
-index 77be4c2..75c0cd8 100644
+index 77be4c2..3f80148 100644
 --- a/proxy/vless/outbound/outbound.go
 +++ b/proxy/vless/outbound/outbound.go
 @@ -5,6 +5,7 @@ import (
@@ -752,15 +1016,19 @@ index 77be4c2..75c0cd8 100644
  		if err != nil {
  			if ctx.Err() != nil {
  				return retry.Stop(err)
-@@ -192,6 +206,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -192,6 +206,11 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  		request.Port = net.Port(666)
  	}
  
 +	var asked atomic.Int64 // see paceFlow
++	var ack *acker
++	if requestAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
++		ack = newAcker(conn, &asked)
++	}
  	postRequest := func() error {
  		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
  
-@@ -247,7 +262,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -247,7 +266,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  			// and a transparent-proxy inbound may splice it straight into conn (package uplink)
  			var handoff *uplink.Handoff
  			if requestAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
@@ -775,12 +1043,13 @@ index 77be4c2..75c0cd8 100644
  			}
  			// from clientReader.ReadMultiBuffer to serverWriter.WriteMultiBuffer
  			err = buf.Copy(clientReader, serverWriter, buf.UpdateActivity(timer))
-@@ -276,6 +297,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -276,6 +301,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  
  		if requestAddons.Flow == "" && responseAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
  			if s := newDownlinkSplice(ctx, conn); s != nil {
 +				s.flow = h.pace.flow(conn, false, &asked)
 +				defer s.flow.close()
++				s.ack = ack
  				if err := s.run(ctx, clientWriter, timer); err != nil {
  					return errors.New("failed to transfer response payload").Base(err).AtInfo()
  				}
@@ -1545,7 +1814,7 @@ index 0000000..9c1c455
 +	}
 +}
 diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
-index 3f04837..c4c4492 100644
+index 3f04837..724296c 100644
 --- a/proxy/vless/outbound/splice_linux.go
 +++ b/proxy/vless/outbound/splice_linux.go
 @@ -17,6 +17,7 @@ package outbound
@@ -1556,17 +1825,18 @@ index 3f04837..c4c4492 100644
  
  	"github.com/xtls/xray-core/app/dispatcher"
  	"github.com/xtls/xray-core/common/buf"
-@@ -53,6 +54,9 @@ type downlinkSplice struct {
+@@ -53,6 +54,10 @@ type downlinkSplice struct {
  	srcCounter stats.Counter
  	dstCounter stats.Counter
  	inTimer    *signal.ActivityTimer
 +	direct     net.Conn // set when the bytes cannot be spliced: read here, write to out
 +	out        net.Conn
 +	flow       *paceFlow
++	ack        *acker
  }
  
  // newDownlinkSplice returns nil unless every byte the server sends from now
-@@ -94,7 +98,16 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+@@ -94,7 +99,16 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
  	}
  	if s.src, ok = c.(*net.TCPConn); !ok {
  		zsplice.Declined(zsplice.Down, zsplice.ReasonTransport) // TLS, REALITY, another transport or a dialer proxy
@@ -1584,7 +1854,7 @@ index 3f04837..c4c4492 100644
  	}
  	c = inbound.Conn
  	if sc, isCounter := c.(*stat.CounterConnection); isCounter {
-@@ -128,10 +141,14 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+@@ -128,10 +142,15 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
  // server has finished sending, or the first error.
  func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *signal.ActivityTimer) (err error) {
  	statWriter, _ := writer.(*dispatcher.SizeStatWriter)
@@ -1595,11 +1865,12 @@ index 3f04837..c4c4492 100644
  		if n <= 0 {
  			return
  		}
++		s.ack.got(n)
 +		s.flow.add(n)
  		if s.srcCounter != nil {
  			s.srcCounter.Add(n) // outbound stats
  		}
-@@ -172,3 +189,55 @@ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *sign
+@@ -172,3 +191,56 @@ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *sign
  	// once the data stops).
  	return zsplice.Copy(zsplice.Down, s.src, s.dst, count)
  }
@@ -1633,6 +1904,7 @@ index 3f04837..c4c4492 100644
 +			if statWriter != nil {
 +				statWriter.Counter.Add(n)
 +			}
++			s.ack.got(n)
 +			s.flow.add(n)
 +			timer.Update()
 +			if s.inTimer != nil {
@@ -1656,24 +1928,39 @@ index 3f04837..c4c4492 100644
 +	}
 +}
 diff --git a/proxy/vless/outbound/splice_other.go b/proxy/vless/outbound/splice_other.go
-index 2496d5e..b1ff20e 100644
+index 2496d5e..e569197 100644
 --- a/proxy/vless/outbound/splice_other.go
 +++ b/proxy/vless/outbound/splice_other.go
-@@ -11,7 +11,7 @@ import (
+@@ -4,6 +4,7 @@ package outbound
+ 
+ import (
+ 	"context"
++	"sync/atomic"
+ 
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/net"
+@@ -11,7 +12,14 @@ import (
  )
  
  // The zero-copy downlink (splice_linux.go) needs splice(2).
 -type downlinkSplice struct{}
-+type downlinkSplice struct{ flow *paceFlow }
++type downlinkSplice struct {
++	flow *paceFlow
++	ack  *acker
++}
++
++type acker struct{}
++
++func newAcker(net.Conn, *atomic.Int64) *acker { return nil }
  
  func newDownlinkSplice(context.Context, net.Conn) *downlinkSplice { return nil }
  
 diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
 new file mode 100644
-index 0000000..426d313
+index 0000000..3845890
 --- /dev/null
 +++ b/proxy/vless/outbound/warm.go
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,500 @@
 +package outbound
 +
 +import (
@@ -2155,6 +2442,8 @@ index 0000000..426d313
 +		switch c := conn.(type) {
 +		case *net.TCPConn:
 +			return c, sealed
++		case interface{ rawTCP() *net.TCPConn }: // ackConn
++			return c.rawTCP(), sealed
 +		case *stat.CounterConnection:
 +			conn = c.Connection
 +		case *httpheader.Conn:

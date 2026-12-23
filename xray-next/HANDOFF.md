@@ -15,7 +15,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `bench/` | The simulators and measuring scripts |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `997fc069acb6db052fa8629fc871ad3554402187164987d7f3108c1c340358ba`.
+Go 1.24.7. The result must have sha256 `6a9c07034457f67d07bd1750bdb06cd16b2b376f796d7d3e862eae7f2578c44f`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -24,6 +24,7 @@ Go 1.24.7. The result must have sha256 `997fc069acb6db052fa8629fc871ad3554402187
 | Ping governor: keeps only rate x (RTT + reserve) in flight | `proxy/vless/outbound/pace.go` | `XRAY_LOWPING=off`, `XRAY_LOWPING_MS` |
 | Limit asked before each upload round | `common/zsplice/copy_linux.go` (`CopyLimited`), `proxy/uplink` (`Pace`) | same |
 | ws/TLS download by one goroutine without a pipe | `proxy/vless/outbound/splice_linux.go` (`runDirect`) | `XRAY_DIRECT_COPY=off` |
+| Acknowledgements asked for after each read while the kernel holds them back (`tcp_delack_seg`) | `proxy/vless/outbound/ack_linux.go` | `XRAY_QUICKACK=off` (`on`: every kernel) |
 | ChaCha20 first with the Chrome fingerprint | `transport/internet/tls/chacha.go` | `XRAY_CHACHA_FIRST=off` |
 | DNS mux session kept about a minute, a silent one replaced after 3 s | `common/mux` | none |
 | httpupgrade handshake limit of 8 s, sockets closed on a failed handshake | `transport/internet/httpupgrade` and others | none |
@@ -53,6 +54,13 @@ downloading 5.9 / 8.3 / 4.2. Runs differ a lot: the same binary gave 0 to 7 s, s
 The server's congestion control matters more than the client (`CC=bbr|cubic`, `LOSS=`), seconds of stalling, original / this
 build, runs of 70 to 80 s: loss 0.5 % cubic 29 / 28.5, bbr 0 / 0.1; loss 0.1 % cubic 6.8 / 5.2, bbr 0 / 0. Without loss bbr
 is worse: weak link 4.7 / 4.7 (cubic 2.1 / 2.0), another device downloading 16.5 / 15.8 (cubic 5.9 / 4.2).
+
+Held acknowledgements: the panel's "TCP boost" sets `tcp_delack_seg=60` above 24 Mbit/s and takes it back below 8, for all
+connections. High quality reels switch it on for 5 to 30 s. With 0.1 % loss, 65 s of reels, in the virtual machine with a
+kernel patched to hold them (`bench/vm/holdacks.py`), stalls with normal ACKs / held / held and this build: httpupgrade and
+tcp, 19 runs each, 5.6 / 7.9 / 5.9 s; httpupgrade over TLS, 8 runs each, 6.6 / 9.8 / 8.2 s (the host was short of CPU). No loss:
+no difference seen. Downloads keep the held ACKs after their first 3 s; same speed. Below TLS the socket itself is wrapped
+(`ackConn`), because TLS waits inside a record.
 
 ## Known limits
 - The first 3 s of a big download are not limited: the ping rises for that long. The same goes for downloads in many
