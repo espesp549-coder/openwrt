@@ -16,7 +16,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `a629af9dacf53448cf3e3daf95bc620bc94b7857d4e0830883efde44b7342759`.
+Go 1.24.7. The result must have sha256 `b0445d594d1e80f79df7fd0d801de202e75ab22ee6db50d2fc4ca44c4e38a4dd`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -28,7 +28,7 @@ Go 1.24.7. The result must have sha256 `a629af9dacf53448cf3e3daf95bc620bc94b7857
 | Acknowledgements asked for after each read while the kernel holds them back (`tcp_delack_seg`) | `proxy/vless/outbound/ack_linux.go` | `XRAY_QUICKACK=off` (`on`: every kernel) |
 | ChaCha20 first with the Chrome fingerprint | `transport/internet/tls/chacha.go` | `XRAY_CHACHA_FIRST=off` |
 | Server address (domain servers, VLESS only) remembered (64 names, least recently used goes first); one that fails is forgotten and looked up again | `transport/internet/ipcache.go`, marked by `proxy/vless/outbound/server_dialer.go` | `XRAY_SERVER_CACHE=off` |
-| DNS lookups share a mux connection (256 on each; a full one counts as full, so the next lookup opens another), kept about a minute; a silent one is replaced after 3 s | `common/mux` | none |
+| DNS lookups share a mux connection (256 on each; a full one counts as full, so the next lookup opens another), kept about a minute; a silent one is replaced after 3 s | `common/mux` | `XRAY_DNS_FULL=off` (the full check only) |
 | httpupgrade handshake limit of 8 s, sockets closed on a failed handshake | `transport/internet/httpupgrade` and others | none |
 
 ## How the governor decides

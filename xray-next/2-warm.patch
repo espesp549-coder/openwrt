@@ -320,11 +320,52 @@ index 764cc4d..1bda205 100644
  
  		switch meta.SessionStatus {
  		case SessionStatusKeepAlive:
+diff --git a/common/mux/dnsfull_test.go b/common/mux/dnsfull_test.go
+new file mode 100644
+index 0000000..0d98ab0
+--- /dev/null
++++ b/common/mux/dnsfull_test.go
+@@ -0,0 +1,19 @@
++package mux
++
++import "testing"
++
++// With XRAY_DNS_FULL=off a connection full of lookups is not reported full.
++func TestDNSFullOff(t *testing.T) {
++	defer func(v bool) { dnsFullOn = v }(dnsFullOn)
++	m := NewSessionManager()
++	for i := 0; i < maxDNS; i++ {
++		m.AllocateDNS()
++	}
++	if !m.DNSFull() {
++		t.Fatal("on: not full")
++	}
++	dnsFullOn = false
++	if m.DNSFull() {
++		t.Fatal("off: still full")
++	}
++}
 diff --git a/common/mux/session.go b/common/mux/session.go
-index 8bcb01b..dbc7078 100644
+index 8bcb01b..72e7d59 100644
 --- a/common/mux/session.go
 +++ b/common/mux/session.go
-@@ -20,6 +20,8 @@ type SessionManager struct {
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"io"
+ 	"runtime"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -11,6 +12,7 @@ import (
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/platform"
+ 	"github.com/xtls/xray-core/common/protocol"
+ 	"github.com/xtls/xray-core/transport/pipe"
+ )
+@@ -20,6 +22,8 @@ type SessionManager struct {
  	sessions map[uint16]*Session
  	count    uint16
  	closed   bool
@@ -333,7 +374,7 @@ index 8bcb01b..dbc7078 100644
  }
  
  func NewSessionManager() *SessionManager {
-@@ -47,17 +49,60 @@ func (m *SessionManager) Count() int {
+@@ -47,17 +51,73 @@ func (m *SessionManager) Count() int {
  	m.RLock()
  	defer m.RUnlock()
  
@@ -358,9 +399,22 @@ index 8bcb01b..dbc7078 100644
 +	return len(m.sessions) - m.dns
 +}
 +
++// XRAY_DNS_FULL=off turns DNSFull off: a connection full of lookups then
++// refuses the next one, as before (the lookup fails).
++var dnsFullOn = func() bool {
++	switch strings.ToLower(strings.TrimSpace(platform.NewEnvFlag("xray.dns.full").GetValue(func() string { return "" }))) {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return false
++	}
++	return true
++}()
++
 +// DNSFull reports that this connection carries as many lookups as it may: the
 +// next one must go to another connection.
 +func (m *SessionManager) DNSFull() bool {
++	if !dnsFullOn {
++		return false
++	}
 +	m.RLock()
 +	defer m.RUnlock()
 +
@@ -397,7 +451,7 @@ index 8bcb01b..dbc7078 100644
  		return nil
  	}
  
-@@ -94,6 +139,9 @@ func (m *SessionManager) Remove(locked bool, id uint16) {
+@@ -94,6 +154,9 @@ func (m *SessionManager) Remove(locked bool, id uint16) {
  		return
  	}
  
@@ -407,7 +461,7 @@ index 8bcb01b..dbc7078 100644
  	delete(m.sessions, id)
  
  	/*
-@@ -151,6 +199,7 @@ func (m *SessionManager) Close() error {
+@@ -151,6 +214,7 @@ func (m *SessionManager) Close() error {
  
  // Session represents a client connection in a Mux connection.
  type Session struct {
@@ -4245,15 +4299,16 @@ index 0000000..15e7c01
 +}
 diff --git a/transport/internet/ipcache.go b/transport/internet/ipcache.go
 new file mode 100644
-index 0000000..3b4a8be
+index 0000000..c471622
 --- /dev/null
 +++ b/transport/internet/ipcache.go
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,141 @@
 +package internet
 +
 +import (
 +	"context"
 +	gonet "net"
++	"strings"
 +	"sync"
 +	"time"
 +
@@ -4281,7 +4336,7 @@ index 0000000..3b4a8be
 +var serverCache = serverCacheMode(platform.NewEnvFlag("xray.server.cache").GetValue(func() string { return "" }))
 +
 +func serverCacheMode(v string) bool {
-+	switch v {
++	switch strings.ToLower(strings.TrimSpace(v)) {
 +	case "0", "off", "no", "false", "disable", "disabled":
 +		return false
 +	}

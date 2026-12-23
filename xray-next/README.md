@@ -76,6 +76,7 @@
 | `XRAY_CHACHA_FIRST` | on | `off` يرجّع ترتيب تشفير Chrome العادي (AES أولاً) |
 | `XRAY_DIRECT_COPY` | on | `off` يرجّع تنزيل ws و TLS للطريقة القديمة |
 | `XRAY_SERVER_CACHE` | on | `off` يوقف حفظ عنوان السيرفر (إذا السيرفر دومين)، ويرجع سؤال الـ DNS بكل اتصال |
+| `XRAY_DNS_FULL` | on | `off`: اتصال DNS المشترك اللي بيه 256 سؤال ما ينحسب ممتلي (الطريقة القديمة: السؤال الجديد يفشل) |
 
 مفاتيح الأصلي باقية بأسمائها: `XRAY_SPLICE_PLAIN` و`XRAY_VLESS_SPLICE` و`XRAY_UPLINK_SPLICE`
 و`XRAY_SPLICE_LEAN` و`XRAY_SPLICE_BATCH` (و`_KB` و`_US` و`_MINKBPS`) و`XRAY_SPLICE_HALFCLOSE`
