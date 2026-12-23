@@ -455,7 +455,7 @@ test_10() {
 test_10a() {
   t_begin 10a
   local v=PASS ev="" k
-  for k in corrupt_ip_rcv corrupt_napi_gro_receive wrong_version; do
+  for k in corrupt_ip_rcv corrupt_napi_gro_receive wrong_config wrong_release; do
     local f=$G/mod/$k/xlite_gro.ko
     $G/dmesg_check.sh start "10a_$k"
     local out; out=$(insmod $f 2>&1); local rc=$?
@@ -463,7 +463,7 @@ test_10a() {
     local x=absent; ip link show xgro0 >/dev/null 2>&1 && x=PRESENT
     local l=no; lsmod | grep -q '^xlite_gro' && l=yes
     echo "$k: sha256=$(sha256sum $f | cut -c1-16) insmod exit=$rc [$out] dmesg=[$msg] xgro0=$x loaded=$l"
-    local need; case $k in corrupt_ip_rcv) need='ip_rcv at';; corrupt_napi_gro_receive) need='napi_gro_receive at';; wrong_version) need='is not NTG9X50C';; esac
+    local need; case $k in corrupt_ip_rcv) need='refused, kernel function ip_rcv is different';; corrupt_napi_gro_receive) need='refused, kernel function napi_gro_receive is different';; wrong_config) need='refused, a kernel option that changes the structs is different';; wrong_release) need='refused, kernel release 3.18.31 is not 3.18.32';; esac
     if [ $rc = 0 ] || ! echo "$out" | grep -qE 'Exec format error|Invalid module format' || ! echo "$msg" | grep -q "$need" || [ $x = PRESENT ] || [ $l = yes ]; then v=FAIL; fi
     ev="$ev | $k: rc=$rc [$out] dmesg=[$msg] xgro0=$x"
   done
@@ -472,7 +472,12 @@ test_10a() {
   local x=absent; ip link show xgro0 >/dev/null 2>&1 && x=PRESENT
   echo "extra: insmod good ko enabled=1 -> exit=$rc [$out] xgro0=$x"
   lsmod | grep -q '^xlite_gro' && echo "WARNING: good module loaded by the extra check"
-  t_end $v "$ev | extra insmod enabled=1: rc=$rc [$out] xgro0=$x"
+  ev="$ev | extra insmod enabled=1: rc=$rc [$out] xgro0=$x"
+  # another uname -v but the same code: has to load, and say so. Last, because it stays loaded.
+  out=$(insmod $G/mod/other_version/xlite_gro.ko 2>&1); rc=$?
+  local msg; msg=$(dmesg | grep 'xlite_gro: kernel check passed' | tail -1); x=absent; ip link show xgro0 >/dev/null 2>&1 && x=present
+  [ $rc = 0 ] && [ $x = present ] && echo "$msg" | grep -q 'not the reference kernel, but the same code' || v=FAIL
+  t_end $v "$ev | other_version: rc=$rc [$out] dmesg=[$msg] xgro0=$x"
 }
 
 # ---------------------------------------------------------------- test 12
@@ -597,7 +602,7 @@ case $GRP in
   A34) setup_net; run_tests 0 3 4 ;;
   T4C) setup_net; ctl4 nomod; insmod $KO; echo "insmod exit=$?"; ctl4 loaded_enabled0 ;;
   X13) NO_RMNET=1 setup_net; run_tests 13 ;;
-  R10Q) r10_setup; run_tests Q XTRIP XGEN ;;
+  R10Q) r10_setup; run_tests Q XTRIP ;;
   R10A) r10_setup; run_tests MA MB ;;
   R10C) r10_setup; run_tests MC MD ;;
   R10E) r10_setup; run_tests ME XLAN XBR ;;

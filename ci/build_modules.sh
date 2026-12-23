@@ -14,8 +14,12 @@ CROSS=/work/tc/bin/arm-linux-gnueabi-
 echo "== 1 device build"; t=$(date +%s)
 tar -xzf /w/cache/devtree.tgz -C /
 rm -rf /w/out/device; mkdir -p /w/out/device
-bash /w/xlite_gro/module.sh "$SRC_PATH" "$OUT_PATH" "$CROSS" /w/out/device /w/devinfo.txt 2>&1 | tee /w/out/device/module-g4.txt
+bash /w/xlite_gro/module.sh "$SRC_PATH" "$OUT_PATH" "$CROSS" /w/out/device /w/devinfo.txt "${DEVICE_IMAGE:?}" 2>&1 | tee /w/out/device/module-g4.txt
 echo "== device build: $(( $(date +%s) - t ))s"
+if [ -n "${PROVE:-}" ]; then      # commit message with [fields]
+  echo "== kernel check: fields used by r10, and the 12.05.05.00 sources"; apt-get install -y -qq patch xz-utils >/dev/null
+  CROSS=$CROSS bash /w/xlite_gro/kcheck/prove.sh /w/cache/v120505.diff.xz /w/out/device/prove /w/out/device/module/xlite_gro_kc.h
+fi
 echo "== 2 test-kernel build"; t=$(date +%s)
 [ -d /w/linux ] && [ -s /w/out/kernel/System.map ] || tar -xzf /w/cache/testkernel.tgz -C /w
 bash /w/g5/scripts/build_xlite.sh

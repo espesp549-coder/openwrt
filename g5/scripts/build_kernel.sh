@@ -33,7 +33,7 @@ tail -3 "$OUT/build.log"
 REL=$($MK -s kernelrelease)
 echo "kernelrelease: [$REL]" | tee "$OUT/kernelrelease.txt"
 [ "$REL" = "3.18.31" ] || { echo "FAIL: kernelrelease is not 3.18.31"; exit 1; }
-cp .config "$OUT/config"; cp System.map vmlinux "$OUT/"; cp arch/arm/boot/zImage "$OUT/"
+cp .config "$OUT/config"; cp System.map vmlinux "$OUT/"; cp arch/arm/boot/zImage arch/arm/boot/Image "$OUT/"
 cp arch/arm/boot/dts/vexpress-v2p-ca15-tc1.dtb "$OUT/" 2>/dev/null || true
 # the UTS version the guest will report (gen_fp.py needs it exactly)
 grep UTS_VERSION include/generated/compile.h | tee "$OUT/uts_version.txt"

@@ -9,7 +9,7 @@ sudo cp out/hello/hello.ko "$R/opt/g5/mod/"
 # phase 2: xlite_gro builds for the test kernel (good one + test 10a variants), if built
 if [ -f out/xlite/good/xlite_gro.ko ]; then
   sudo cp out/xlite/good/xlite_gro.ko "$R/opt/g5/mod/"
-  for v in corrupt_ip_rcv corrupt_napi_gro_receive wrong_version; do
+  for v in corrupt_ip_rcv corrupt_napi_gro_receive wrong_config wrong_release other_version; do
     sudo mkdir -p "$R/opt/g5/mod/$v"; sudo cp "out/xlite/$v/xlite_gro.ko" "$R/opt/g5/mod/$v/"; done
 fi
 # r8, for groups named r8...

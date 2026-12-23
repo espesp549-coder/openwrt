@@ -1,13 +1,13 @@
 #!/bin/bash
 # G3/G4: build xlite_gro.ko in the G0-verified tree (same srctree and O= paths
 # as the kernel build), then run the G4 static checks. Writes to $OUT/module/.
-# usage: module.sh <KDIR (srctree)> <KO (O= dir)> <CROSS prefix> <OUT dir> <devinfo.txt>
+# usage: module.sh <KDIR (srctree)> <KO (O= dir)> <CROSS prefix> <OUT dir> <devinfo.txt> <Image[.gz] of the device kernel>
 set -euo pipefail
-KDIR=$1; KO=$2; CROSS=$3; OUT=$4/module; DEVINFO=$5
+KDIR=$1; KO=$2; CROSS=$3; OUT=$4/module; DEVINFO=$5; IMAGE=$6
 SRC=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$OUT"
 M=/work/xlite_gro                       # fixed path: it ends up in nothing but the build log
-rm -rf "$M"; mkdir -p "$M"; cp "$SRC"/xlite_gro.c "$SRC"/xlite_gro_fp.h "$SRC"/Kbuild "$M"/
+rm -rf "$M"; mkdir -p "$M"; cp "$SRC"/xlite_gro.c "$SRC"/xlite_gro_kcheck.h "$SRC"/Kbuild "$M"/
 MK="make -C $KDIR ARCH=arm CROSS_COMPILE=$CROSS CC=${CROSS}gcc O=$KO LOCALVERSION= KBUILD_BUILD_USER=ntgrbuild KBUILD_BUILD_HOST=ntgrbc-fwbuild2"
 echo "== modules_prepare"
 $MK modules_prepare > "$OUT/prepare.log" 2>&1 || { tail -30 "$OUT/prepare.log"; echo "G4 FAIL: modules_prepare"; exit 5; }
@@ -16,12 +16,23 @@ build() {
   $MK M=$M modules > "$OUT/build$1.log" 2>&1 || { grep -n -E "error|Error" "$OUT/build$1.log" | head -30; echo "G4 FAIL: module build"; exit 5; }
   sha256sum "$M/xlite_gro.ko" | cut -d' ' -f1
 }
+echo "== kernel check: table from the device kernel's image"
+FAIL=0
+bash "$SRC/kcheck/table.sh" "$IMAGE" "$M" "$CROSS" $MK M=$M modules
+G=$M/kcgen
+for pv in 0xc0 0x80 0x40; do python3 -I "$SRC/kcheck/pv.py" $G/k.bin $G/k.syms $pv $G/p.bin >/dev/null; $G/kc check $G/p.bin $G/k.syms $G/k.config $pv || FAIL=1; done
+$G/kc flip $G/k.bin $G/k.syms $G/k.config 0x81 | tail -1 | tee "$OUT/kc-flip.txt"; grep -q 'Not noticed: 0 in instructions' "$OUT/kc-flip.txt" || FAIL=1
+bash "$SRC/kcheck/mkprecheck.sh" $G/options.txt $G/k.config "$OUT/precheck.sh"
+if [ ! -f "$SRC/xlite_gro_kc.h" ]; then echo "xlite_gro_kc.h is not in the repository yet:"
+elif cmp -s "$SRC/xlite_gro_kc.h" "$M/xlite_gro_kc.h"; then echo "table: same as xlite_gro_kc.h in the repository"
+else echo "G4 FAIL: xlite_gro_kc.h in the repository is not the table of this source:"; FAIL=1; fi
+cmp -s "$SRC/xlite_gro_kc.h" "$M/xlite_gro_kc.h" || { echo KC-BEGIN; gzip -9nc "$M/xlite_gro_kc.h" | base64 -w 200; echo KC-END; }
+cp "$M/xlite_gro_kc.h" "$OUT/"; cp $G/options.txt $G/called.txt "$OUT/"
 echo "== build (twice, for reproducibility)"
 H1=$(build 1); cp "$M/xlite_gro.ko" "$OUT/xlite_gro.ko"; H2=$(build 2)
 echo "sha256 build 1: $H1"; echo "sha256 build 2: $H2"
 [ "$H1" = "$H2" ] && echo "reproducible: yes" || { echo "G4 FAIL: two builds differ"; exit 5; }
 echo "$H1  xlite_gro.ko" > "$OUT/xlite_gro.ko.sha256"
-FAIL=0
 echo "== r10: layout of the rmnet_data structs, copy in xlite_gro.c against the real header"
 L=/work/xlite_layout; rm -rf "$L"; mkdir -p "$L"
 FIELDS='const unsigned int xg_layout[] __attribute__((used)) = { sizeof(struct rmnet_logical_ep_conf_s), offsetof(struct rmnet_logical_ep_conf_s, refcount), offsetof(struct rmnet_logical_ep_conf_s, rmnet_mode), offsetof(struct rmnet_logical_ep_conf_s, egress_dev), offsetof(struct rmnet_phys_ep_conf_s, muxed_ep), offsetof(struct rmnet_phys_ep_conf_s, ingress_data_format), offsetof(struct rmnet_phys_ep_conf_s, tail_spacing), RMNET_DATA_MAX_LOGICAL_EP, RMNET_EPMODE_VND, RMNET_INGRESS_FIX_ETHERNET, RMNET_INGRESS_FORMAT_MAP, RMNET_INGRESS_FORMAT_DEAGGREGATION, RMNET_INGRESS_FORMAT_DEMUXING, RMNET_INGRESS_FORMAT_MAP_CKSUMV3, RMNET_INGRESS_FORMAT_MAP_CKSUMV4 };'
@@ -35,7 +46,7 @@ if $MK M=$L modules > "$OUT/layout.log" 2>&1; then
 else grep -E "error|Error" "$OUT/layout.log" | head; echo "G4 FAIL: layout check did not build"; FAIL=1; fi
 echo "== warnings"
 grep -E "warning:" "$OUT/build1.log" > "$OUT/warnings-all.txt" || true
-grep -E "xlite_gro\.c:[0-9]+:[0-9]+: warning:" "$OUT/build1.log" > "$OUT/warnings-module.txt" || true
+grep -E "xlite_gro[a-z_]*\.[ch]:[0-9]+:[0-9]+: warning:" "$OUT/build1.log" > "$OUT/warnings-module.txt" || true
 echo "warnings in xlite_gro.c: $(wc -l < "$OUT/warnings-module.txt") (must be 0); in kernel headers: $(( $(wc -l < "$OUT/warnings-all.txt") - $(wc -l < "$OUT/warnings-module.txt") )) (listed in warnings-all.txt)"
 [ -s "$OUT/warnings-module.txt" ] && { cat "$OUT/warnings-module.txt"; FAIL=1; }
 echo "== vermagic"
@@ -46,10 +57,10 @@ grep -q "^license=GPL$" "$OUT/modinfo.txt" || { echo "G4 FAIL: license"; FAIL=1;
 grep -q "^depends=$" "$OUT/modinfo.txt" || { echo "G4 FAIL: depends is not empty"; FAIL=1; }
 echo "== no module_exit (R2)"
 if ${CROSS}nm "$OUT/xlite_gro.ko" | grep -qE " (cleanup_module|__exitcall)"; then echo "G4 FAIL: exit function present"; FAIL=1; else echo "no cleanup_module: ok"; fi
-echo "== nm -u against device exports (R6) and the R13 list"
+echo "== nm -u against device exports (R6) and the kernel check (R13)"
 ${CROSS}nm -u "$OUT/xlite_gro.ko" | awk '{print $2}' | sort -u > "$OUT/nm-u.txt"
 awk '/^== exported/{f=1;next} f && NF==1{print $1}' "$DEVINFO" | sort -u > "$OUT/device-exports.txt"
-sed -n 's/^\tX(\([A-Za-z0-9_]*\), .*/\1/p' "$M/xlite_gro_fp.h" | sort -u > "$OUT/fp-functions.txt"
+sort -u "$G/called.txt" > "$OUT/fp-functions.txt"	# each one: address and code checked at load
 # data objects and compiler-emitted helpers: not callable, so not in the R13 address list
 printf '%s\n' jiffies init_uts_ns init_net kmalloc_caches contig_page_data mem_map __pv_phys_pfn_offset __pv_offset __stack_chk_guard __stack_chk_fail param_ops_int param_ops_ulong param_ops_charp __this_module __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 | sort -u > "$OUT/data-allow.txt"
 while read s; do
@@ -67,5 +78,5 @@ awk '/^static int __init xg_init/{f=1} f&&/^}/{f=0} /GFP_KERNEL/ && !f && !/^[ \
 grep -nE "\b(msleep|ssleep|schedule\(|mutex_lock|wait_event|GFP_KERNEL|vmalloc)\b" "$M/xlite_gro.c" | grep -v -E "^[0-9]+:[ \t]*\*" > "$OUT/grep-sleep.txt" || true
 grep -nE "module_exit|rmmod -f" "$M/xlite_gro.c" > "$OUT/grep-exit.txt" || true
 echo "== result"
-cp "$M/xlite_gro.c" "$M/xlite_gro_fp.h" "$M/Kbuild" "$OUT/"
+cp "$M/xlite_gro.c" "$M/xlite_gro_kcheck.h" "$M/Kbuild" "$OUT/"
 [ $FAIL = 0 ] && echo "G4 static checks: PASS" || { echo "G4 static checks: FAIL"; exit 6; }

@@ -17,7 +17,8 @@ env:
   GPL_URL: https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_12.06.03.00-opensourcefiles.tgz
   SRC_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work-shared/mdm9650/kernel-source
   OUT_PATH: /home/ntgrbuild/tags/NTG9X50C_12.06.03.00/mdm9x50r12_core/apps_proc/oe-core/build/tmp-glibc/work/mdm9650-oe-linux-gnueabi/linux-quic/git-invalidgit-r3/build
-  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8","R10MZ","R10MY","R10MA","R10MB","R10MC","R10MD","R10ME","R10XLAN","R10XBR","R10XNOSG","R10XHOLD","R10XTOG","R10FCK","R10FCOR","R10FUNP","R10FALLOC","R10XTRIP","R10XGEN","R10MEM"]'
+  # modes C, D, E and ackf (XGEN) are left out: the owner uses mode B (mg=1) only
+  ALL: '["A","B","C","D","E","X10a","X13","T4C","R7","R8","R10MZ","R10MB","R10MBx1","R10MBx2","R10XLAN","R10XBR","R10XNOSG","R10XHOLD","R10XTOG","R10FCK","R10FCOR","R10FUNP","R10FALLOC","R10XTRIP","R10MEM"]'
 
 jobs:
   harness:
@@ -137,9 +138,14 @@ jobs:
 
       # ---- every run
       - name: Module, device build with G4 and QEMU builds
+        env:
+          MSG: ${{ github.event.head_commit.message }}
         run: |
           set -o pipefail
-          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" -e SRC_PATH -e OUT_PATH ubuntu:18.04 bash /w/ci/build_modules.sh 2>&1 | tee out/modules.log
+          # the device kernel's image for the check's table. It is not kept on this branch; G0 makes its own and has to get the same table
+          git fetch -q --depth=1 origin 646d07fc42d30508467bc4b361f580f6c7525b95 && git show FETCH_HEAD:kernels/ref/ref-12.06.03-ooredoo.bin.gz > cache/device-image.gz
+          PROVE=; case "$MSG" in *'[fields]'*) PROVE=1; git show FETCH_HEAD:kernels/data/NTG9X50C_V12.05.05.00.diff.xz > cache/v120505.diff.xz ;; esac
+          docker run --rm -v "$PWD:/w" -v "$PWD/tc:/work/tc" -e SRC_PATH -e OUT_PATH -e PROVE="$PROVE" -e DEVICE_IMAGE=/w/cache/device-image.gz ubuntu:18.04 bash /w/ci/build_modules.sh 2>&1 | tee out/modules.log
       - name: Collect
         if: always()
         run: sudo chown -R "$(id -u)" out; cat out/device/module/xlite_gro.ko.sha256 || true

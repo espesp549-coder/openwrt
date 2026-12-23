@@ -1,4 +1,3 @@
 obj-m := xlite_gro.o
-ccflags-y := -Wall -Wextra
-# G5 test builds only: make ... XG_FP=xlite_gro_fp_qemu.h
-ccflags-y += $(if $(XG_FP),-DXG_FP_FILE=\"$(XG_FP)\")
+# Kernel check: the table of the device kernel, or with XG_KC=<file> the one of a test kernel (G5)
+ccflags-y := -Wall -Wextra -DXG_KC_FILE=\"$(or $(XG_KC),xlite_gro_kc.h)\"

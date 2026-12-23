@@ -4,7 +4,7 @@
 #                                        ns lan: veth-lan 10.1.0.2 <--> veth-rtr in bridge0 10.1.0.1 (NAT to rmnet_data0)
 F=/sys/module/fake_rmnet/parameters
 FKO=$G/mod/fake_rmnet.ko
-MODES="A B C D E"
+MODES="A B"
 
 r10_topo() {
   set -x
@@ -136,28 +136,28 @@ test_r10mode() {   # $1 = mode; the mode is set again before every part, as the 
   t_end $v "mode $m: $ev"
 }
 
-# ---- R10X: mode E extras
+# ---- R10X: extras. The owner uses mode B (mg=1) only: with the kernel check these run in B, before in D or E
 test_r10lanfaults() {  # loss, duplicates, SACK on the LAN side; ACKs with and without timestamps
   local ok=1 ev="" ts x af0
   t_begin XLAN
-  r10_insmod; r10_mode E 2000
+  r10_insmod; r10_mode B 2000
   ip netns exec lan tc qdisc add dev veth-lan root netem loss 1% duplicate 1%      # ACKs and upload toward the router
   tc qdisc add dev veth-rtr root netem loss 0.3% duplicate 0.3% reorder 1% 50%   # data toward the LAN: SACK from the client
   for ts in 1 0; do
     ip netns exec lan sysctl -qw net.ipv4.tcp_timestamps=$ts net.ipv4.tcp_sack=1
-    af0=$(cget af_dropped)
+    af0=$(cget mg_out)
     x=$(r10_dl XLAN_ts$ts lan http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
-    [ $(( $(cget af_dropped) - af0 )) -gt 0 ] || { ok=0; x="$x (af_dropped did not rise)"; }
+    [ $(( $(cget mg_out) - af0 )) -gt 0 ] || { ok=0; x="$x (mg_out did not rise)"; }
     ev="$ev | timestamps=$ts: $x"
   done
   ip netns exec lan tc qdisc del dev veth-lan root; tc qdisc del dev veth-rtr root; ip netns exec lan sysctl -qw net.ipv4.tcp_timestamps=1
   local v=FAIL; [ $ok = 1 ] && v=PASS
-  t_end $v "E, netem LAN side (1% loss+dup up, 0.3% loss+dup, 1% reorder down)$ev"
+  t_end $v "B, netem LAN side (1% loss+dup up, 0.3% loss+dup, 1% reorder down)$ev"
 }
 test_r10bridge() {  # bridge0 down during a download; upload and download together
   local ok=1 ev x want up
   t_begin XBR
-  r10_insmod; r10_mode E 2000
+  r10_insmod; r10_mode B 2000
   ( sleep 15; ip link set bridge0 down; sleep 3; ip link set bridge0 up; echo "bridge0 cycled" ) & local bp=$!
   x=$(r10_dl XBR_down lan http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $bp
   ev="bridge0 down 3 s during the download: $x"
@@ -168,42 +168,41 @@ test_r10bridge() {  # bridge0 down during a download; upload and download togeth
   [ "$up" = "$want" ] || ok=0
   ev="$ev | upload+download together: down $x, up sha $([ "$up" = "$want" ] && echo MATCH || echo "MISMATCH [$up]")"
   local v=FAIL; [ $ok = 1 ] && v=PASS
-  t_end $v "E: $ev"
+  t_end $v "B: $ev"
 }
-test_r10nosg() {   # forwarding to a LAN device without SG, modes B-E
+test_r10nosg() {   # forwarding to a LAN device without SG, modes A and B
   local ok=1 ev="" m x
   t_begin XNOSG
   r10_insmod; ethtool -K veth-rtr sg off 2>&1; echo "veth-rtr: $(ethtool -k veth-rtr | grep -E '^scatter-gather:')"
-  for m in A B C D E; do r10_mode $m 2000
+  for m in A B; do r10_mode $m 2000
     x=$(r10_dl NOSG_$m lan http://10.0.0.1:$(srv_port $m)/big500m.bin big500m.bin) || ok=0; ev="$ev | $m: $x"; done
   ethtool -K veth-rtr sg on >/dev/null 2>&1
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "forward to veth-rtr with sg off$ev"
 }
-test_r10hold() {   # hold_us 0, 2000, 4500 in modes B and E
+test_r10hold() {   # hold_us 0, 2000, 4500 in modes A and B
   local ok=1 ev="" m h x
   t_begin XHOLD
   r10_insmod
-  for m in A B E; do for h in 0 2000 4500; do r10_mode $m $h
+  for m in A B; do for h in 0 2000 4500; do r10_mode $m $h
     x=$(r10_dl HOLD_${m}_$h - http://10.0.0.1:$(srv_port $m)/big500m.bin big500m.bin) || ok=0; ev="$ev | $m hold_us=$h: $x"; done; done
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "hold sweep$ev"
 }
-test_r10toggle() { # mg, mg_any, run_due, ackf, hold_us, enabled switched 200 times during downloads (local and LAN)
+test_r10toggle() { # mg, hold_us, enabled switched 200 times during downloads (local and LAN)
   local ok=1 x y i pid
   t_begin XTOG
-  r10_insmod; r10_mode E 2000
+  r10_insmod; r10_mode B 2000
   ( for i in $(seq 1 200); do
-      case $(( RANDOM % 6 )) in
-        0) echo $(( RANDOM % 2 )) > $P/mg ;; 1) echo $(( RANDOM % 2 )) > $P/mg_any ;; 2) echo $(( RANDOM % 2 )) > $P/run_due ;;
-        3) echo $(( RANDOM % 2 )) > $P/ackf ;; 4) echo $(( (RANDOM % 3) * 2250 )) > $P/hold_us ;; 5) echo $(( RANDOM % 2 )) > $P/enabled ;;
+      case $(( RANDOM % 3 )) in
+        0) echo $(( RANDOM % 2 )) > $P/mg ;; 1) echo $(( (RANDOM % 3) * 2250 )) > $P/hold_us ;; 2) echo $(( RANDOM % 2 )) > $P/enabled ;;
       esac 2>/dev/null; sleep 0.$(( RANDOM % 6 + 2 ))
     done; echo 1 > $P/enabled; echo toggles-done ) > /tmp/tog.log 2>&1 & pid=$!
   ( r10_dl TOG_lan lan http://10.0.0.1:8090/big500m.bin big500m.bin > /tmp/tog_lan.txt ) & local lp=$!
   x=$(r10_dl TOG_local - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
   wait $lp; y=$(cat /tmp/tog_lan.txt); echo "$y" | grep -q MATCH || ok=0
   wait $pid; grep -q toggles-done /tmp/tog.log || ok=0
-  r10_mode E 2000
+  r10_mode B 2000
   x2=$(r10_dl TOG_after - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
   local v=FAIL; [ $ok = 1 ] && v=PASS
   t_end $v "200 switches during downloads: local $x | LAN $y | afterwards $x2"
@@ -213,18 +212,18 @@ test_r10toggle() { # mg, mg_any, run_due, ackf, hold_us, enabled switched 200 ti
 test_r10ck() {     # checksum trailer on / off / valid bit clear, with loss, reordering, duplicates
   local ok=1 ev="" c x
   t_begin FCK
-  r10_insmod; r10_mode D 2000
+  r10_insmod; r10_mode B 2000
   echo 3000 > $F/loss_ppm; echo 5000 > $F/reorder_ppm; echo 3000 > $F/dup_ppm
   for c in 1 0 2; do echo $c > $F/ck
     x=$(r10_dl FCK_$c - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; ev="$ev | ck=$c: $x"; done
   echo 0 > $F/loss_ppm; echo 0 > $F/reorder_ppm; echo 0 > $F/dup_ppm; echo 1 > $F/ck
   local v=FAIL; [ $ok = 1 ] && v=PASS
-  t_end $v "D, modem 0.3% loss, 0.5% reorder, 0.3% dup$ev | fake: lost=$(cat $F/fr_lost) reord=$(cat $F/fr_reord) dup=$(cat $F/fr_dup)"
+  t_end $v "B, modem 0.3% loss, 0.5% reorder, 0.3% dup$ev | fake: lost=$(cat $F/fr_lost) reord=$(cat $F/fr_reord) dup=$(cat $F/fr_dup)"
 }
 test_r10corrupt() { # corrupted payloads: never delivered; mg_badsum or TCP InCsumErrors rises
   local ok=1 ev="" c x e0 b0 k0 de db dk
   t_begin FCOR
-  r10_insmod; r10_mode D 2000
+  r10_insmod; r10_mode B 2000
   echo 1000 > $F/corrupt_ppm
   for c in 0 1 2; do echo $c > $F/ck; e0=$(tcp_csumerr); b0=$(cget mg_badsum); k0=$(cat $F/fr_badck)
     x=$(r10_dl FCOR_$c - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
@@ -238,13 +237,13 @@ test_r10corrupt() { # corrupted payloads: never delivered; mg_badsum or TCP InCs
 test_r10unplug() { # rmnet_ipa0 and rmnet_data0 removed and added during a download
   local ok=1 x y i
   t_begin FUNP
-  r10_insmod; r10_mode D 2000
+  r10_insmod; r10_mode B 2000
   ( for i in 1 2 3; do sleep 8; echo 0 > $F/present; sleep 2; echo 1 > $F/present; r10_readdr; done; echo replug-done ) > /tmp/unp.log 2>&1 & local up=$!
   x=$(r10_dl FUNP_during - http://10.0.0.1:8090/big500m.bin big500m.bin); local rc=$?
   wait $up; grep -q replug-done /tmp/unp.log || ok=0
   # during: either the right bytes or a failed transfer, never wrong bytes of full length
   echo "$x" | grep -q MISMATCH && [ "$(echo "$x" | grep -o 'got=[0-9a-f]*')" != "got=$(printf '' | sha256sum | cut -d' ' -f1)" ] && echo "note: transfer broken by the unplug"
-  r10_mode D 2000
+  r10_mode B 2000
   y=$(r10_dl FUNP_after - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0
   [ $(( $(cget attach_cnt 2>/dev/null || echo 0) )) -ge 1 ] || true
   local v=FAIL; [ $ok = 1 ] && v=PASS
@@ -253,7 +252,7 @@ test_r10unplug() { # rmnet_ipa0 and rmnet_data0 removed and added during a downl
 test_r10failalloc() { # failed atomic allocations (fault injection)
   local ok=1 x D=/sys/kernel/debug
   t_begin FALLOC
-  r10_insmod; r10_mode D 2000
+  r10_insmod; r10_mode B 2000
   mountpoint -q $D || mount -t debugfs none $D
   for f in failslab fail_page_alloc; do
     echo Y > $D/$f/ignore-gfp-wait 2>/dev/null; echo 5 > $D/$f/probability; echo 1 > $D/$f/interval; echo 3000 > $D/$f/times
@@ -273,7 +272,7 @@ test_r10mem() {
   t_begin MEM
   r10_insmod; echo 0 > $P/enabled; sleep 5; sync; echo 3 > /proc/sys/vm/drop_caches; sleep 5
   f0=$(awk '/^nr_free_pages/{print $2}' /proc/vmstat); $G/slab_snapshot.sh > $R/mem_slab0.txt
-  r10_mode E 2000
+  r10_mode B 2000
   t_end_s=$(( $(date +%s) + 600 ))
   while [ $(date +%s) -lt $t_end_s ]; do
     n=$((n+1))
@@ -287,7 +286,7 @@ test_r10mem() {
   [ $(( f0 - f1 )) -le 512 ] || ok=0
   [ $bad = 0 ] || ok=0
   local v=FAIL; [ $ok = 1 ] && v=PASS
-  t_end $v "10 min of E load ($n rounds of 2 x 20 MB, sha bad=$bad); free pages $f0 -> $f1 (limit -512 = 2 MB); $(tail -1 $R/mem_slab1.txt.cmp)"
+  t_end $v "10 min of B load ($n rounds of 2 x 20 MB, sha bad=$bad); free pages $f0 -> $f1 (limit -512 = 2 MB); $(tail -1 $R/mem_slab1.txt.cmp)"
 }
 
 # ---- R10Q: quick group (small files): every mode once, local and LAN, plus a trailer-off and a corrupt run
@@ -308,18 +307,18 @@ test_r10quick() {
 test_XTRIP() {     # wake-up and order when a trip or a lease expiry hits while a run is held (hold_us 4500)
   local ok=1 x y t0 l0
   t_begin XTRIP
-  r10_insmod; r10_mode D 4500; t0=$(cget trips)
+  r10_insmod; r10_mode B 4500; t0=$(cget trips)
   ( sleep 6; echo 1 > $P/max_poll_us; echo 1 > $P/poll_overrun_n; echo "max_poll_us=1 at $(date +%T)" ) > /tmp/xtrip.log 2>&1 & local p1=$!
   x=$(r10_dl XTRIP_poll - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $p1
   [ $(( $(cget trips) - t0 )) -ge 1 ] || { ok=0; x="$x (no trip)"; }
-  r10_mode D 4500; l0=$(cget lease_expired); echo 2000 > $P/lease_ms
+  r10_mode B 4500; l0=$(cget lease_expired); echo 2000 > $P/lease_ms
   local lk=$LEASE_PID
   ( sleep 6; kill $lk; echo "lease keeper stopped at $(date +%T)" ) >> /tmp/xtrip.log 2>&1 & local p2=$!
   y=$(r10_dl XTRIP_lease - http://10.0.0.1:8090/big500m.bin big500m.bin) || ok=0; wait $p2; wait $lk 2>/dev/null; LEASE_PID=
   [ $(( $(cget lease_expired) - l0 )) -ge 1 ] || { ok=0; y="$y (no lease expiry)"; }
   echo 15000 > $P/lease_ms
   local v=FAIL; [ $ok = 1 ] && v=PASS
-  t_end $v "D hold_us=4500, trip during the download: $x | lease expiry during the download: $y"
+  t_end $v "B hold_us=4500, trip during the download: $x | lease expiry during the download: $y"
 }
 test_XGEN() {      # dup ACKs at the moment a download (re)starts: ackf 0 vs 1, server RTOs compared
   local ok=1 ev="" a x to0 to1 rto
