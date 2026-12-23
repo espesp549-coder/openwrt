@@ -1,11 +1,85 @@
-# xlite_gro r10.2: G0 and G5 report
+# xlite_gro r10.2 and r10.2kc: G0 and G5 report
 
-**Verdict: NOT ready for unattended use on the router.** G0 passes, every file that arrived complete matched its sha256, and the
-hang was traced to QEMU's own code, not to the module. But the mode checks did not all pass: under 50 parallel downloads the
-module's safety limit (`max_poll_us`) still switched it off in some rounds, including in mode B (`mg=1`).
+**Verdict: NOT ready for unattended use on the router.** The new kernel check works and accepts all four firmwares, G0 passes and
+no file arrived with a wrong sha256. But mode B (`mg=1`) passed the mode check in only 1 of 3 runs: under 50 parallel downloads the
+safety limit (`max_poll_us`) switched the module off in the other two.
 
 All tests ran on GitHub Actions in QEMU (TCG, one vCPU). Nothing was loaded on a router.
 QEMU speed and CPU figures are only a hint, not a measurement of the device.
+
+## r10.2kc: kernel check instead of the build date (latest)
+
+| File | sha256 |
+|---|---|
+| `xlite_gro.ko` (device build, G0 and fast loop agree) | `71ab193a1a57c3aee93cc2803d8a0ed776804c484aa8c4a7ebc4f4a798ddf8f8` |
+
+The packet path is the same as in r10.2. The check at load is the one of r9kc, unchanged (`xlite_gro_kcheck.h`): kernel release, the code of
+each listed function, and the 524 options the headers mention. The build date and fixed addresses no longer matter.
+
+- **List:** r9kc's 128 functions already had every function r10.2 calls. Added one, `dev_queue_xmit_nit.constprop.27`: r10.2 fills
+  `packet_type.id_match` and `.af_packet_priv`, and this function reads both. `packet_setsockopt` was not used, its file differs in 12.05.05.
+- **Fields:** the two `packet_type` fields and the six `rmnet_data` fields that r10 adds are proven by functions in the list (`fields.py`).
+- **12.05.05 sources:** the module built against them is byte for byte the same without debug information.
+
+The check run on the four kernel files supplied by the user (files, not routers):
+
+| Firmware | Kernel date | 129 functions | Options | Exports needed |
+|---|---|---|---|---|
+| 12.05.05 | Jul 25 2018 | same | same | present |
+| 12.06.02 | Oct 10 2018 | same | same | present |
+| 12.06.03 | Oct 12 2018 | same | same | present |
+| 12.06.11 | Jan 24 2020 | same | same | present |
+
+In QEMU (X10a, and locally on a second kernel with other addresses and another date) the module loads on the same code, and refuses a
+changed function, a changed option and another release. 356320 one-bit changes to the listed functions: none unnoticed in instructions
+and constants, 179 unnoticed in address words.
+
+### Runs
+
+G0 [51417921570](https://github.com/espesp549-coder/openwrt/actions/runs/51417921570): PASS, text match 99.99%, G4 PASS, table same as in the repository.
+Fast loop [51415799972](https://github.com/espesp549-coder/openwrt/actions/runs/51415799972), source `9720f1c`: harness, smoke and R10Q PASS; **20 of 25 full groups PASS, 5 FAIL.**
+
+| FAIL | Why |
+|---|---|
+| R10MB | module off in rounds 2 and 3 of 50 downloads (`max_poll_us`), and in the last three parts (lease, see below) |
+| R10MBx2 | module off in rounds 2 and 3 of 50 downloads (`max_poll_us`) |
+| R10MZ | module off by design; `hrtimer: interrupt took 433 us` and `RT throttling` all the same |
+| A | test 3: 3.1% slower after the trip than with the module off (limit: not slower) |
+| R8 (`mg=0`) | `pshfix=1` ratio 1.45, below 1.57 without it; the module tripped (`max_poll_us`) in this test |
+
+Mode B, three runs (Mbit/s / segments per skb / CPU ms per MB):
+
+| Run | 1 GB | splice proxy | LAN forward | 50 downloads x3 | Result |
+|---|---|---|---|---|---|
+| MB | 63 / 11.7 / 132 | 20 (module off) | 32 (module off) | 50, 50, 50 | FAIL |
+| MBx1 | 94 / 20.3 / 87 | 30 / 4.7 / 272 | 49 / 18.6 / 168 | 50, 50, 50 | PASS |
+| MBx2 | 61 / 15.3 / 135 | 20 / 4.4 / 405 | 32 / 12.9 / 257 | 50, 50, 50 | FAIL |
+| MZ, module off | 61 / - / 138 | 34 / - / 246 | 51 / - / 163 | 50, 50, 50 | see above |
+
+These jobs ran on different runners, so the rows cannot be compared with each other. A against B in the same boot, one run each:
+
+| Test | A (`mg=0`) | B (`mg=1`) | Speed | CPU per MB |
+|---|---|---|---|---|
+| R10Q | 68 / 124 | 112 / 75 | +65% | -39% |
+| XHOLD, hold 2000 | 84 / 99 | 126 / 66 | +50% | -33% |
+| XNOSG, forward | 40 / 205 | 51 / 162 | +28% | -21% |
+
+- **The limit:** the mode tests use the panel's values, so the module goes off after 5 polls in a row of more than 20 ms each.
+  (An earlier text here said 5 ms for one poll; that is the module's default, not what the mode tests use.)
+- **The lease in R10MB:** each expiry came 15 s after the module was switched on again, and the last renewal was 133 s old at the end. So the
+  test's own renewer had stopped. Why it stopped is not known. The lease did what it is for. The panel must notice when its renewer dies.
+- No hang and no file with a wrong sha256 in this run.
+
+### Deviations of this round
+
+- Modes C, D, E and the group XGEN (`ackf`) are no longer run, as asked. The fault tests XLAN, XBR, XTOG, FCK, FCOR, FUNP, FALLOC, MEM and XTRIP
+  ran in D or E before and now run in B.
+- The test kernel has `CONFIG_IKCONFIG(_PROC)=y`, which the check reads. The device kernels have it.
+- `KC_EXTRA_FUNCS=page_address` for the test kernel only (HIGHMEM); the device list is without it.
+- The old address table (R13) is left in the source for the host harness only.
+- The failed groups were not repeated and the limits were not raised.
+
+# Before the kernel check: r10.2
 
 ## Files
 
@@ -149,7 +223,7 @@ Tried and dropped as causes: pauses of the host, a full translation buffer, too 
 
 ## Other open points
 
-- `max_poll_us` (5 ms for one poll) trips under 50 parallel downloads in QEMU, with r8 as well. The trip is safe: traffic goes on without
+- `max_poll_us` (mode tests: 5 polls in a row over 20 ms) trips under 50 parallel downloads in QEMU, with r8 as well. The trip is safe: traffic goes on without
   merging. The limit was not raised. How often it trips on the router with r10.2 is not known.
 - Throttling, stall and `hrtimer` lines appear with r8, r10.2 and with the module off. They stay FAIL in CI.
 - The single 47/50 in run 51158549087 (sizes not recorded then) is probably the same connection resets seen since; not proven.

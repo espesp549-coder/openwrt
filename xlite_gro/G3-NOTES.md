@@ -150,3 +150,10 @@ The module is compiled against the G0-verified headers, so every offset below is
 - **Bug (seen in G5 R10Q, QEMU):** writing `ackf=0` after `ackf=1` hung the writer forever. `xg_af_set` held `rtnl_lock` and called `nf_unregister_hook`; in 3.18.31 that ends in `nf_queue_nf_hook_drop()`, which takes `rtnl_lock` again (net/netfilter/nf_queue.c). The hung-task watchdog showed `xg_af_set -> nf_queue_nf_hook_drop -> __mutex_lock_slowpath`.
 - **Fix:** unregister the hook without rtnl (parameter writes are already serialized by the kernel's param lock), then take rtnl only to clear the state and flush the waiting ACKs, as the netdevice notifier does. No change to what the hook does.
 - **Harness:** the mocks now treat rtnl as a mutex: taking it twice, or calling `nf_unregister_hook` with it held, aborts. The random runs already switch ackf on and off, so the old code fails there.
+
+## Revision 10.2kc
+
+- The check at load is r9kc's kernel check (`xlite_gro_kcheck.h`, `kcheck/README.md`) instead of the build date and the address table. Packet path unchanged.
+- List: 128 functions of r9kc plus `dev_queue_xmit_nit.constprop.27`, the reader of `packet_type.id_match` and `.af_packet_priv`.
+- Passes on the kernel files of 12.05.05, 12.06.02, 12.06.03 and 12.06.11.
+- `precheck.sh` should run before insmod: the module's own check runs only after the kernel has already used its `struct module`.
