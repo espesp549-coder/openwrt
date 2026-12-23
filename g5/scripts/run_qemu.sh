@@ -13,12 +13,12 @@ qemu-system-arm --version | head -1
 echo "G5 QEMU: MACHINE=${MACHINE:-virt} CPU=${CPU:-cortex-a7}" | tee "$LOG.machine"
 # hang_probe.py: only acts after a soft lockup (samples the PC over the monitor socket)
 MON=$(mktemp -u /tmp/g5mon.XXXXXX); : > "$LOG"
-# hang hunt groups (R10H<mode>, HV<mode>): s = without SLUB debugging, n = without the host pauses (jitter.sh)
+# hang hunt groups (R10H<mode><options>, HV<mode><options>): s = without SLUB debugging, j = with host pauses (jitter.sh)
 HG=${GROUP:-}; HG=${HG%x[0-9]}; HQ=; JP=
 case $HG in *R10H*|HV*)
   HQ=quick
-  case $HG in *s) APPEND="$APPEND slub_debug=-" ;; esac
-  case $HG in *n) ;; *) rm -f "$LOG.pid"; bash "$(dirname "$0")/jitter.sh" "$LOG.pid" "$LOG" & JP=$! ;; esac ;;
+  case $HG in *s*) APPEND="$APPEND slub_debug=-" ;; esac
+  case $HG in *j*) rm -f "$LOG.pid"; bash "$(dirname "$0")/jitter.sh" "$LOG.pid" "$LOG" & JP=$! ;; esac ;;
 esac
 python3 -I "$(dirname "$0")/hang_probe.py" "$MON" "$LOG" "$(dirname "$K")/System.map" $HQ > "$LOG.hang" 2>&1 & HP=$!
 timeout "$TO" qemu-system-arm "${M[@]}" -smp 1 -m 512 -nographic -monitor "unix:$MON,server,nowait" -no-reboot -pidfile "$LOG.pid" \

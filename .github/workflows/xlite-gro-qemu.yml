@@ -39,7 +39,7 @@ jobs:
           fail-on-cache-miss: true
       - name: Boot image
         run: |
-          case "$GROUP" in *R10H*|HV*) export G5_BIG1_MB=50 G5_BIG5_MB=20 G5_IMG=1500M ;; esac
+          case "$GROUP" in *R10H*|HV*) export G5_BIG1_MB=600 G5_BIG5_MB=20 G5_IMG=2500M ;; esac
           bash g5/scripts/make_image.sh > out/image.log 2>&1 || { tail -30 out/image.log; exit 1; }
       - name: Boot QEMU
         run: |
