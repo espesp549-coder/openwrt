@@ -17,7 +17,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `b0445d594d1e80f79df7fd0d801de202e75ab22ee6db50d2fc4ca44c4e38a4dd`.
+Go 1.24.7. The result must have sha256 `f739ea1a158157f999f8491ec8c0f203fcdc0567520c6f43d01f03eca998e657`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -30,6 +30,8 @@ Go 1.24.7. The result must have sha256 `b0445d594d1e80f79df7fd0d801de202e75ab22e
 | ChaCha20 first with the Chrome fingerprint | `transport/internet/tls/chacha.go` | `XRAY_CHACHA_FIRST=off` |
 | Server address (domain servers, VLESS only) remembered (64 names, least recently used goes first); one that fails is forgotten and looked up again | `transport/internet/ipcache.go`, marked by `proxy/vless/outbound/server_dialer.go` | `XRAY_SERVER_CACHE=off` |
 | DNS lookups share a mux connection (256 on each; a full one counts as full, so the next lookup opens another), kept about a minute; a silent one is replaced after 3 s | `common/mux` | `XRAY_DNS_FULL=off` (the full check only) |
+| Dead connection found in ~13 s while data moves (keepalive 4/3/3 + TCP_USER_TIMEOUT), back to the dialer's 45 s after 20 s without data; server connections from a lost local address closed and spares dropped (netlink) | `proxy/vless/outbound/live*.go` | `XRAY_LIVE=off` |
+| Removed: REALITY, Vision flow, the "dns"/"fakeDns" config sections (clear errors at start); splice stats and XUDP sweeper no longer tick while idle; `xray bench` | `infra/conf`, `main/bench.go`, `common/zsplice/stat.go`, `common/mux` | none |
 | httpupgrade handshake limit of 8 s, sockets closed on a failed handshake | `transport/internet/httpupgrade` and others | none |
 
 ## How the governor decides

@@ -91,7 +91,7 @@ step_feat() {
 	local x=$here/xray; [ -f "$x" ] || { say "FAIL feat no $x"; return; }
 	local miss=
 	for s in xray.splice xray.uplink.splice xray.splice.plain xray.splice.stat XRAY_CPUPROFILE xray.prewarm xray.hedge.ms \
-		xray.lowping xray.quickack xray.direct.copy xray.chacha.first; do
+		xray.lowping xray.quickack xray.direct.copy xray.chacha.first xray.live xray.dns.full; do
 		strings "$x" | grep -q "$s" || miss="$miss $s"
 	done
 	[ -z "$miss" ] && say "PASS feat switches present" || say "FAIL feat missing switches:$miss"
