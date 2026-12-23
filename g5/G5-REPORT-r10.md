@@ -47,7 +47,7 @@ Cells are Mbit/s / segments per skb / CPU ms per MB. Every file in every mode ma
 |---|---|---|---|---|---|---|
 | Z | 38 / - / 216 | 22 / - / 373 | 34 / - / 240 | 50/50 x3 | (off by design) | PASS, clean |
 | Y | 31 / - / 265 | 21 / - / 395 | 26 / - / 319 | 50/50 x3 | (off by design) | FAIL: RT throttling |
-| A | still running | | | | | |
+| A | stopped after 48 min to start the last full run, which repeats it | | | | | |
 | B | 101 / 40.2 / 82 | 40 / 7.7 / 207 | 50 / 18.4 / 166 | 50/50 x3 | part 3 (`max_poll_us` trip) | FAIL: RT throttling |
 | C | 92 / 18.7 / 90 | 52 / 28.2 / 160 | 50 / 13.2 / 167 | 50/50 x3 | parts 2 and 3 (`max_poll_us` trip) | FAIL: RT throttling, RCU stall, hrtimer |
 | D | 47 / 10.8 / 173 | 27 / 10.5 / 302 | 30 / 10.0 / 272 | 50/50 x3 | none | FAIL: RT throttling, hrtimer |
