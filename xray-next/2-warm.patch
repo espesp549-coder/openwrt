@@ -2589,10 +2589,10 @@ index 0000000..ec8e782
 +}
 diff --git a/proxy/vless/outbound/live.go b/proxy/vless/outbound/live.go
 new file mode 100644
-index 0000000..ffbaa47
+index 0000000..b0fdfa3
 --- /dev/null
 +++ b/proxy/vless/outbound/live.go
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,358 @@
 +package outbound
 +
 +// live finds a dead server connection while it moves data, and leaves a quiet
@@ -2605,16 +2605,20 @@ index 0000000..ffbaa47
 +// the reel waiting for minutes. While a connection moves data it gets probed
 +// after liveIdle of silence instead, and dropped after liveDead without an
 +// answer. A live peer answers a probe from its kernel, so a connection that is
-+// merely quiet is never dropped; after liveQuiet without data it goes back to
-+// the dialer's settings, so quiet connections (push services, a mux kept for
-+// DNS) do not wake the modem every few seconds.
++// merely quiet is never dropped: once a probe was answered after its data
++// stopped (or after liveQuiet) it gets quiet settings again.
++//
++// Quiet connections (push services, a mux kept for DNS) keep the dialer's 45 s,
++// but on one grid: their probes go out together, so the modem wakes once for
++// all of them instead of once for each at times of their own.
 +//
 +// When the router loses an address (a new one after a tower change), every
 +// server connection opened from it is closed at once, and spares opened from
 +// it are dropped: they can never answer.
 +//
-+// Nothing runs while nothing moves: the one goroutine that puts connections
-+// back to quiet settings ends when the last one is quiet. XRAY_LIVE=off.
++// One goroutine does it all: every liveLook while data moves, once per grid
++// slot while only quiet connections are left, and it ends with the last one.
++// XRAY_LIVE=off.
 +
 +import (
 +	"net"
@@ -2633,9 +2637,11 @@ index 0000000..ffbaa47
 +	liveDead  = 13 * time.Second // also the limit for data the other side never acknowledges
 +)
 +
++var liveKeep = keepAlive{liveIdle, liveIntvl, liveCnt, int(liveDead / time.Millisecond)}
++
 +var (
-+	liveQuiet = 20 * time.Second // without data so long: back to the dialer's settings
-+	liveLook  = 5 * time.Second
++	liveQuiet = 14 * time.Second // without data so long: back to quiet settings (a dead one is gone by 13 s)
++	liveLook  = 2 * time.Second
 +)
 +
 +var liveOn = func() bool {
@@ -2652,6 +2658,10 @@ index 0000000..ffbaa47
 +	quiet  keepAlive // the dialer's settings
 +	active atomic.Bool
 +	done   atomic.Bool
++	// under liveSet.mu:
++	setIdle  int       // TCP_KEEPIDLE last set while quiet
++	pending  bool      // active, but TCP_USER_TIMEOUT not set yet (see watch)
++	activeAt time.Time // when it became active
 +}
 +
 +type keepAlive struct{ idle, intvl, cnt, user int }
@@ -2694,30 +2704,44 @@ index 0000000..ffbaa47
 +}
 +
 +type liveSet struct {
-+	mu      sync.Mutex
-+	all     map[*liveConn]struct{}
-+	active  map[*liveConn]struct{}
-+	running bool
-+	netlink bool
++	mu       sync.Mutex
++	all      map[*liveConn]struct{}
++	active   map[*liveConn]struct{} // moving data: probed after liveIdle
++	quiet    map[*liveConn]struct{} // probed together, on one grid
++	quietDue time.Time              // next look at the quiet ones, zero: not set
++	running  bool
++	netlink  bool
++	kick     chan struct{} // wakes loop when a connection starts to move data
 +}
 +
-+var lives = &liveSet{all: map[*liveConn]struct{}{}, active: map[*liveConn]struct{}{}}
++var lives = &liveSet{all: map[*liveConn]struct{}{}, active: map[*liveConn]struct{}{}, quiet: map[*liveConn]struct{}{}, kick: make(chan struct{}, 1)}
 +
 +func (s *liveSet) add(c *liveConn) {
 +	s.mu.Lock()
++	defer s.mu.Unlock()
 +	s.all[c] = struct{}{}
 +	if !s.netlink {
 +		s.netlink = true
 +		go watchAddresses(s.lost)
 +	}
-+	s.mu.Unlock()
++	s.quiet[c] = struct{}{}
++	align(c, time.Now())
++	s.runLocked()
 +}
 +
 +func (s *liveSet) remove(c *liveConn) {
 +	s.mu.Lock()
 +	delete(s.all, c)
 +	delete(s.active, c)
++	delete(s.quiet, c)
 +	s.mu.Unlock()
++}
++
++func (s *liveSet) runLocked() {
++	if !s.running {
++		s.running = true
++		go s.loop()
++	}
 +}
 +
 +// watch gives c the settings for moving data. Under the lock, so that loop
@@ -2729,40 +2753,155 @@ index 0000000..ffbaa47
 +		return
 +	}
 +	c.active.Store(true)
-+	setKeepAlive(c.tcp, keepAlive{liveIdle, liveIntvl, liveCnt, int(liveDead / time.Millisecond)})
-+	s.active[c] = struct{}{}
-+	if !s.running {
-+		s.running = true
-+		go s.loop()
++	c.activeAt = time.Now()
++	c.pending = false
++	ti, ok := tcpTimes(c.tcp)
++	if since := min(ti.ackRecv, ti.dataRecv); ok && since >= liveIdle*time.Second {
++		// Quiet for a while: probing after liveIdle would probe at once, and with
++		// TCP_USER_TIMEOUT counted from the last receive a probe answered a little
++		// late would drop a healthy connection. First probe liveIdle from now; the
++		// limit follows (loop) once something arrives or data waits for an ACK.
++		setKeepAlive(c.tcp, keepAlive{int((since+time.Second-1)/time.Second) + liveIdle, liveIntvl, liveCnt, 0})
++		c.pending = true
++	} else {
++		setKeepAlive(c.tcp, liveKeep)
 +	}
++	delete(s.quiet, c)
++	s.active[c] = struct{}{}
++	if s.running {
++		select { // loop may sleep until the next slot
++		case s.kick <- struct{}{}:
++		default:
++		}
++	}
++	s.runLocked()
 +}
 +
-+// loop puts connections without data for liveQuiet back to quiet settings, and
-+// ends when none is left.
++// loop does two things, and ends when there is nothing for either:
++//   - A connection that moved data goes back to quiet settings as soon as a
++//     probe was answered after its data stopped (it is alive: no more probes
++//     every few seconds), or after liveQuiet without data.
++//   - Quiet connections are probed together: each one's probe is put on the
++//     same grid of the dialer's interval (45 s), so the modem wakes once for
++//     all of them instead of once for each, at times of their own.
 +func (s *liveSet) loop() {
 +	t := time.NewTimer(liveLook)
 +	defer t.Stop()
-+	for range t.C {
++	due := time.Now().Add(liveLook)
++	for {
++		select {
++		case <-t.C:
++		case <-s.kick:
++			if time.Until(due) > liveLook { // only ever sooner: kicks must not put the check off
++				if !t.Stop() {
++					select {
++					case <-t.C:
++					default:
++					}
++				}
++				t.Reset(liveLook)
++				due = time.Now().Add(liveLook)
++			}
++			continue
++		}
++		now := time.Now()
 +		s.mu.Lock()
 +		for c := range s.active {
 +			if c.done.Load() {
 +				delete(s.active, c)
 +				continue
 +			}
-+			if silent(c.tcp) >= liveQuiet {
-+				c.active.Store(false)
-+				setKeepAlive(c.tcp, c.quiet)
++			ti, ok := tcpTimes(c.tcp)
++			if !ok { // closed under us (lost): nothing more to do for it
 +				delete(s.active, c)
++				continue
++			}
++			waiting := unacked(c.tcp) // sent or queued, not acknowledged yet
++			if c.pending && (min(ti.ackRecv, ti.dataRecv) < liveIdle*time.Second || (waiting > 0 && now.Sub(c.activeAt) >= time.Second)) {
++				setKeepAlive(c.tcp, liveKeep) // something arrived, or data waits: the 13 s limit is safe now
++				c.pending = false
++			}
++			still := min(ti.dataRecv, ti.dataSent)
++			// An ACK long after the data stopped, with nothing waiting: the answer to
++			// a probe, not the ACK of our last bytes (not even on a slow link) nor of
++			// a zero-window probe (data would be waiting then).
++			answered := waiting == 0 && still-ti.ackRecv >= (liveIdle-1)*time.Second
++			if still >= liveQuiet || (still >= liveIdle*time.Second && answered) {
++				c.active.Store(false)
++				c.pending = false
++				delete(s.active, c)
++				s.quiet[c] = struct{}{}
++				c.setIdle = 0
++				align(c, now)
 +			}
 +		}
-+		if len(s.active) == 0 {
++		if !s.quietDue.IsZero() && !now.Before(s.quietDue) {
++			for c := range s.quiet {
++				if c.done.Load() {
++					delete(s.quiet, c)
++					continue
++				}
++				align(c, now)
++			}
++			s.quietDue = time.Time{}
++		}
++		wait := time.Duration(-1)
++		if len(s.active) > 0 {
++			wait = liveLook
++		}
++		if len(s.quiet) > 0 {
++			if s.quietDue.IsZero() {
++				s.quietDue = nextSlot(now, liveSlot).Add(3 * time.Second) // after the probes were answered
++			}
++			if d := s.quietDue.Sub(now); wait < 0 || d < wait {
++				wait = d
++			}
++		}
++		if wait < 0 {
 +			s.running = false
 +			s.mu.Unlock()
 +			return
 +		}
 +		s.mu.Unlock()
-+		t.Reset(liveLook)
++		t.Reset(wait)
++		due = now.Add(wait)
 +	}
++}
++
++// liveSlot is the grid quiet connections are probed on: the dialer's default.
++var liveSlot = 45 * time.Second
++
++func nextSlot(now time.Time, p time.Duration) time.Time {
++	s := now.Truncate(p).Add(p)
++	if s.Sub(now) < time.Second {
++		s = s.Add(p)
++	}
++	return s
++}
++
++// align gives c its quiet settings, with the first probe at the next slot of
++// the grid. A connection whose last probe was not answered is left alone, so
++// the kernel's count of unanswered probes runs on as configured.
++func align(c *liveConn, now time.Time) {
++	ti, ok := tcpTimes(c.tcp)
++	if !ok {
++		return
++	}
++	since := min(ti.ackRecv, ti.dataRecv) // what the kernel counts its idle time from
++	if c.setIdle > 0 && since >= time.Duration(c.setIdle)*time.Second {
++		return // the probe went out and has no answer yet: probes under way
++	}
++	if c.quiet.idle != int(liveSlot/time.Second) {
++		if c.setIdle == 0 {
++			setKeepAlive(c.tcp, c.quiet) // a configured interval: kept as it is
++			c.setIdle = -1
++		}
++		return
++	}
++	k := c.quiet
++	k.idle = int((since + nextSlot(now, liveSlot).Sub(now) + time.Second - 1) / time.Second)
++	setKeepAlive(c.tcp, k)
++	c.setIdle = k.idle
 +}
 +
 +// lost closes the server connections opened from an address the router no
@@ -2814,10 +2953,10 @@ index 0000000..ffbaa47
 +}
 diff --git a/proxy/vless/outbound/live_linux.go b/proxy/vless/outbound/live_linux.go
 new file mode 100644
-index 0000000..65c50a3
+index 0000000..f15231a
 --- /dev/null
 +++ b/proxy/vless/outbound/live_linux.go
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,129 @@
 +package outbound
 +
 +import (
@@ -2862,19 +3001,23 @@ index 0000000..65c50a3
 +	})
 +}
 +
-+// silent is how long the connection has neither sent nor received data.
-+func silent(c *net.TCPConn) time.Duration {
++type liveTimes struct{ dataRecv, dataSent, ackRecv time.Duration }
++
++// tcpTimes is how long ago the connection last received data, sent data and
++// received anything (an ACK, a probe's answer).
++func tcpTimes(c *net.TCPConn) (t liveTimes, ok bool) {
 +	rc, err := c.SyscallConn()
 +	if err != nil {
-+		return 0
++		return t, false
 +	}
-+	var d time.Duration
 +	rc.Control(func(fd uintptr) {
 +		if i, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil {
-+			d = time.Duration(min(i.Last_data_recv, i.Last_data_sent)) * time.Millisecond
++			ms := time.Millisecond
++			t = liveTimes{time.Duration(i.Last_data_recv) * ms, time.Duration(i.Last_data_sent) * ms, time.Duration(i.Last_ack_recv) * ms}
++			ok = true
 +		}
 +	})
-+	return d
++	return t, ok
 +}
 +
 +// watchAddresses calls lost for every IPv4 address the router loses. It blocks
@@ -2945,10 +3088,10 @@ index 0000000..65c50a3
 +}
 diff --git a/proxy/vless/outbound/live_linux_test.go b/proxy/vless/outbound/live_linux_test.go
 new file mode 100644
-index 0000000..126e504
+index 0000000..5979087
 --- /dev/null
 +++ b/proxy/vless/outbound/live_linux_test.go
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,195 @@
 +package outbound
 +
 +import (
@@ -2970,64 +3113,101 @@ index 0000000..126e504
 +	return
 +}
 +
-+// A connection that moves data is probed after liveIdle; once quiet it gets
-+// the dialer's settings back, and the watching goroutine ends.
-+func TestLiveActiveThenQuiet(t *testing.T) {
-+	defer func(q, l time.Duration) { liveQuiet, liveLook = q, l }(liveQuiet, liveLook)
-+	liveQuiet, liveLook = 300*time.Millisecond, 100*time.Millisecond
++func liveDial(t *testing.T) (*net.TCPConn, *liveConn, func()) {
 +	l, _ := net.Listen("tcp", "127.0.0.1:0")
-+	defer l.Close()
 +	go func() {
 +		c, _ := l.Accept()
 +		if c != nil {
 +			defer c.Close()
-+			time.Sleep(3 * time.Second)
++			time.Sleep(20 * time.Second)
 +		}
 +	}()
-+	d := net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 45 * time.Second, Interval: 45 * time.Second, Count: 9}}
++	d := net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: liveSlot, Interval: 45 * time.Second, Count: 9}}
 +	conn, err := d.Dial("tcp", l.Addr().String())
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	defer conn.Close()
-+	tcp := conn.(*net.TCPConn)
 +	lv := newLive(conn)
 +	if lv == nil {
 +		t.Fatal("not watched")
 +	}
-+	defer func() { // the watcher must have ended before the settings above are restored
++	return conn.(*net.TCPConn), lv, func() {
 +		lv.close()
-+		for range 50 {
-+			lives.mu.Lock()
-+			r := lives.running
-+			lives.mu.Unlock()
-+			if !r {
-+				return
-+			}
-+			time.Sleep(50 * time.Millisecond)
-+		}
-+	}()
-+	if i, _ := keepIdle(t, tcp); i != 45 {
-+		t.Fatal("changed before activity:", i)
++		conn.Close()
++		l.Close()
 +	}
-+	conn.Write([]byte("x"))
++}
++
++// liveStop waits for the watcher to end, before the test puts its settings back.
++func liveStop() {
++	for range 100 {
++		lives.mu.Lock()
++		r := lives.running
++		lives.mu.Unlock()
++		if !r {
++			return
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++}
++
++func onGrid(t *testing.T, tcp *net.TCPConn) time.Time {
++	idle, _ := keepIdle(t, tcp)
++	ti, _ := tcpTimes(tcp)
++	return time.Now().Add(time.Duration(idle)*time.Second - min(ti.ackRecv, ti.dataRecv))
++}
++
++// Moving data: probed after liveIdle. Quiet again: probes on the grid, and two
++// connections opened at different times probe at the same moment.
++func TestLiveActiveThenQuiet(t *testing.T) {
++	defer func(q, l, s time.Duration) { liveQuiet, liveLook, liveSlot = q, l, s }(liveQuiet, liveLook, liveSlot)
++	liveQuiet, liveLook, liveSlot = 300*time.Millisecond, 100*time.Millisecond, 10*time.Minute // no slot inside the test
++	tcp, lv, done := liveDial(t)
++	defer liveStop()
++	defer done()
++	a := onGrid(t, tcp)
++	time.Sleep(1300 * time.Millisecond)
++	tcp2, _, done2 := liveDial(t)
++	defer done2()
++	if d := onGrid(t, tcp2).Sub(a); d < -1500*time.Millisecond || d > 1500*time.Millisecond {
++		t.Fatal("not on one grid:", d)
++	}
++	if a.Sub(time.Now()) > liveSlot+time.Second {
++		t.Fatal("first probe too late:", a.Sub(time.Now()))
++	}
++	tcp.Write([]byte("x"))
 +	lv.touch()
 +	if i, u := keepIdle(t, tcp); i != liveIdle || u != int(liveDead/time.Millisecond) {
 +		t.Fatal("active settings:", i, u)
 +	}
 +	time.Sleep(time.Second)
-+	if i, u := keepIdle(t, tcp); i != 45 || u != 0 {
++	if i, u := keepIdle(t, tcp); i == liveIdle || i > int(liveSlot/time.Second)+1 || u != 0 {
 +		t.Fatal("quiet settings not back:", i, u)
 +	}
-+	lives.mu.Lock()
-+	running := lives.running
-+	lives.mu.Unlock()
-+	if running {
-+		t.Fatal("watcher still running with nothing active")
++	if d := onGrid(t, tcp).Sub(onGrid(t, tcp2)); d < -1500*time.Millisecond || d > 1500*time.Millisecond {
++		t.Fatal("not back on the grid:", d)
 +	}
-+	lv.touch() // active again
++	lv.touch()
 +	if i, _ := keepIdle(t, tcp); i != liveIdle {
 +		t.Fatal("not active again:", i)
++	}
++}
++
++// A probe answered after the data stopped: quiet at once, long before liveQuiet.
++func TestLiveAnsweredProbe(t *testing.T) {
++	defer func(q, l, s time.Duration) { liveQuiet, liveLook, liveSlot = q, l, s }(liveQuiet, liveLook, liveSlot)
++	liveQuiet, liveLook, liveSlot = time.Minute, 200*time.Millisecond, 10*time.Minute
++	tcp, lv, done := liveDial(t)
++	defer liveStop()
++	defer done()
++	tcp.Write([]byte("x"))
++	lv.touch()
++	time.Sleep(liveIdle*time.Second + 1500*time.Millisecond)
++	if lv.active.Load() {
++		t.Fatal("still active after an answered probe")
++	}
++	if i, _ := keepIdle(t, tcp); i == liveIdle {
++		t.Fatal("still probed every few seconds")
 +	}
 +}
 +
@@ -3068,12 +3248,51 @@ index 0000000..126e504
 +		t.Fatal("not reported")
 +	}
 +}
++
++// Active again after a quiet spell: no probe at once and no 13 s limit counted
++// from the old silence; the limit comes once something arrives.
++func TestLiveWakeAfterQuiet(t *testing.T) {
++	defer func(l, s time.Duration) { liveLook, liveSlot = l, s }(liveLook, liveSlot)
++	liveLook, liveSlot = 100*time.Millisecond, 10*time.Minute
++	defer liveStop()
++	l, _ := net.Listen("tcp", "127.0.0.1:0")
++	defer l.Close()
++	peer := make(chan net.Conn, 1)
++	go func() {
++		c, _ := l.Accept()
++		peer <- c
++	}()
++	d := net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: liveSlot, Interval: 45 * time.Second, Count: 9}}
++	conn, err := d.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	p := <-peer
++	defer p.Close()
++	lv := newLive(conn)
++	defer liveStop()
++	defer lv.close()
++	tcp := conn.(*net.TCPConn)
++	time.Sleep((liveIdle + 1) * time.Second)
++	lv.touch()
++	if i, u := keepIdle(t, tcp); i < 2*liveIdle || u != 0 {
++		t.Fatal("woke with", i, u)
++	}
++	p.Write([]byte("y"))
++	b := make([]byte, 1)
++	conn.Read(b)
++	time.Sleep(500 * time.Millisecond)
++	if i, u := keepIdle(t, tcp); i != liveIdle || u != int(liveDead/time.Millisecond) {
++		t.Fatal("limit not set after a receive:", i, u)
++	}
++}
 diff --git a/proxy/vless/outbound/live_other.go b/proxy/vless/outbound/live_other.go
 new file mode 100644
-index 0000000..e1482eb
+index 0000000..3210f14
 --- /dev/null
 +++ b/proxy/vless/outbound/live_other.go
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,16 @@
 +//go:build !linux
 +
 +package outbound
@@ -3085,8 +3304,11 @@ index 0000000..e1482eb
 +
 +func readKeepAlive(*net.TCPConn) (keepAlive, bool) { return keepAlive{}, false }
 +func setKeepAlive(*net.TCPConn, keepAlive)         {}
-+func silent(*net.TCPConn) time.Duration            { return 0 }
-+func watchAddresses(func(net.IP))                  {}
++
++type liveTimes struct{ dataRecv, dataSent, ackRecv time.Duration }
++
++func tcpTimes(*net.TCPConn) (liveTimes, bool) { return liveTimes{}, false }
++func watchAddresses(func(net.IP))             {}
 diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
 index 77be4c2..70759c3 100644
 --- a/proxy/vless/outbound/outbound.go

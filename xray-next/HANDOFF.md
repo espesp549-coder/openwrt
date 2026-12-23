@@ -17,7 +17,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `f739ea1a158157f999f8491ec8c0f203fcdc0567520c6f43d01f03eca998e657`.
+Go 1.24.7. The result must have sha256 `cb5934bd44276b5a22eca8683c2694698a4ed81b7004827776cd4c4c8a465dc6`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
