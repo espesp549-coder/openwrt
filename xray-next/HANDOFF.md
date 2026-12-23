@@ -50,6 +50,10 @@ Reels (`bench/many.sh`, 4 Mbit/s video, link varying between 15 and 100 %), seco
 previous build / this build: weak link (12 Mbit/s) 2.1 / 3.2 / 2.0; 1.5 s outage every 17 s 3.0 / 5.2 / 1.9; another device
 downloading 5.9 / 8.3 / 4.2. Runs differ a lot: the same binary gave 0 to 7 s, so compare averages of 6 runs or more.
 
+The server's congestion control matters more than the client (`CC=bbr|cubic`, `LOSS=`), seconds of stalling, original / this
+build, runs of 70 to 80 s: loss 0.5 % cubic 29 / 28.5, bbr 0 / 0.1; loss 0.1 % cubic 6.8 / 5.2, bbr 0 / 0. Without loss bbr
+is worse: weak link 4.7 / 4.7 (cubic 2.1 / 2.0), another device downloading 16.5 / 15.8 (cubic 5.9 / 4.2).
+
 ## Known limits
 - The first 3 s of a big download are not limited: the ping rises for that long. The same goes for downloads in many
   small ranges and for a video that another device fetches in pieces.

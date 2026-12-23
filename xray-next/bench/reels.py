@@ -27,6 +27,7 @@ def bulk():
     while not stop:down[0]+=s.recv_into(b)
 down=[0]
 if os.environ.get('BG'):threading.Thread(target=bulk,daemon=True).start();time.sleep(2)
+P=int(os.environ.get('PIECE','2'))
 have=0                                   # seconds of the next reel fetched ahead
 while time.time()-t0<T:
     reels+=1;watch=rnd.choice([1.5,3,5,8,12]);length=15
@@ -36,10 +37,10 @@ while time.time()-t0<T:
     while time.time()<end:
         pos=time.time()-play-stalled
         if got-pos<5 and got<length:     # 5 s ahead at most
-            d=v.get(int(2*br));piece.append(d);got+=2
+            d=v.get(int(P*br));piece.append(d);got+=P
             if d>3.2:print("SLOW ends",int(time.time()*1000)%100000,round(d,2),file=sys.stderr)
             pos2=time.time()-play-stalled
-            if pos2>got-2:stalled+=pos2-(got-2);stalls.append(pos2-(got-2))
+            if pos2>got-P:stalled+=pos2-(got-P);stalls.append(pos2-(got-P))
         elif have==0:
             v.get(int(2*br));have=2      # the start of the next one
         else:time.sleep(.1)
