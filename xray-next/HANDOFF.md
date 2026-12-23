@@ -15,7 +15,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `bench/` | The simulators and measuring scripts |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
-Go 1.24.7. The result must have sha256 `004d11e8eb4662094e4fca5d2c123284265b1323b7f121deb36ef976a00504f5`.
+Go 1.24.7. The result must have sha256 `997fc069acb6db052fa8629fc871ad3554402187164987d7f3108c1c340358ba`.
 
 ## What 2-warm.patch adds
 | Feature | Where | Switch |
@@ -34,7 +34,10 @@ Go 1.24.7. The result must have sha256 `004d11e8eb4662094e4fca5d2c123284265b1323
 - Download: limited with `SO_RCVBUF`. Upload: the copy waits on `TIOCOUTQ`; `SO_SNDBUF` does not hold splice back.
 - A long trip at a low rate is either a slower link or a longer way, and these look the same. A short drain (about half
   a second of small windows) tells them apart. Guessing without the drain made a varying link much worse.
-
+- Downloads are limited only after 3 s and 4 MB without a pause or a new request on that connection (`paceSustain`,
+  `asked`): a video or a page comes in pieces, each after a request, and somebody waits for it. Before this rule reels
+  were limited nearly all the time and stalled more than with the original on a weak link.
+- The rate is the best of the last 48 ticks (about 5 s), so a dip of the cell does not throttle what follows.
 - Without a round trip sample for 5 s (`XRAY_PREWARM=0`, a pool that gave up) all limits are lifted; before this rule a
   longer way left the download at 7 of 39 Mbit/s for good.
 
@@ -43,7 +46,13 @@ Virtual machine with an ARM 3.16 kernel, RTT 50 ms, 40/15 Mbit, httpupgrade, bef
 ping during a download 400 -> 87 ms, during an upload 472 -> 76 ms, same speed (39 and 14.6 Mbit/s); a page
 1.01 -> 0.62 s; a page during a download 4.16 -> 0.97 s; CPU for pages -22 %, for downloads about +2 %.
 
+Reels (`bench/many.sh`, 4 Mbit/s video, link varying between 15 and 100 %), seconds of stalling in 80 s, original /
+previous build / this build: weak link (12 Mbit/s) 2.1 / 3.2 / 2.0; 1.5 s outage every 17 s 3.0 / 5.2 / 1.9; another device
+downloading 5.9 / 8.3 / 4.2. Runs differ a lot: the same binary gave 0 to 7 s, so compare averages of 6 runs or more.
+
 ## Known limits
+- The first 3 s of a big download are not limited: the ping rises for that long. The same goes for downloads in many
+  small ranges and for a video that another device fetches in pieces.
 - Uploads over TLS or ws are not governed.
 - Download and upload together: 28.2/14.3 -> 35.4/10.3 Mbit/s (httpupgrade), it varies from run to run.
 - When the way becomes much longer in the middle of a download (160 -> 320 ms), it is slower for about 6 s.
@@ -54,6 +63,8 @@ ping during a download 400 -> 87 ms, during an upload 472 -> 76 ms, same speed (
 - One race report in `headers/http` `Conn.Close`: official code, not from these patches.
 
 ## Traps when testing
+- `reels.py` must send requests of a realistic size (hundreds of bytes). Under 120 bytes they count as HTTP/2
+  housekeeping and the governor takes the video for a download.
 - On kernels like 3.16/3.18, SO_RCVBUF freezes `window_clamp`: the window can shrink but not grow. `setWindow` raises the
   clamp each time. A recent kernel hides this; test changes of the window in the virtual machine (`bench/vm/jump.sh`).
 - If `sysctl tcp_congestion_control=cubic` is refused in the namespace, the server silently stays on bbr. Set it outside too.

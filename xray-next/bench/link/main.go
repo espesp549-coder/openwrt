@@ -3,6 +3,7 @@ package main
 
 import (
 	"log"
+	"math"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -48,6 +49,14 @@ func num(k string, d float64) float64 {
 	return d
 }
 
+// the same 24 s over and over (from the start of the program), so that every run meets the same link
+func slotRand(seed uint64, now time.Time) float64 {
+	return rand.New(rand.NewPCG(seed, uint64(now.Sub(began)/(500*time.Millisecond))%48)).Float64()
+}
+
+var started = time.Now()
+var began = started.Add(-time.Duration(num("PHASE", 0) * 1e9))
+
 func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
 	ch := make(chan pkt, 40000)
 	go func() {
@@ -59,6 +68,7 @@ func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
 	var free, last, slot time.Time
 	began, jump := time.Now(), num("JUMP_S", 0)
 	vary, base := num("VARY", 0) != 0, rate
+	vlow, wander := num("VLOW", 0.4), time.Duration(0)
 	for {
 		b := make([]byte, 1600)
 		n, err := from.Read(b)
@@ -69,8 +79,12 @@ func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
 			continue
 		}
 		now := time.Now()
+		if g := num("GAP", 0); g > 0 && now.Sub(started) > 6*time.Second && math.Mod(now.Sub(began).Seconds(), 17) < g {
+			continue // a handover: nothing passes for GAP seconds, every 17 s
+		}
 		if vary && now.Sub(slot) > 500*time.Millisecond {
-			slot, rate = now, base*(0.4+0.6*rand.New(rand.NewPCG(7, uint64(now.UnixMilli()/500)%24)).Float64())
+			slot, rate = now, base*(vlow+(1-vlow)*slotRand(7, now))
+			wander = time.Duration(num("WANDER", 0) * slotRand(9, now) * 1e6) // the cell takes longer at times
 		}
 		if free.Before(now) {
 			free = now
@@ -80,7 +94,7 @@ func pipe(from, to *os.File, d time.Duration, loss float64, rate float64) {
 			free = free.Add(-time.Duration(float64(n*8) / rate * 1000))
 			continue
 		}
-		at := free.Add(d)
+		at := free.Add(d + wander)
 		if jump > 0 && now.Sub(began) > time.Duration(jump*1e9) {
 			at = at.Add(time.Duration(num("JUMP_MS", 60) * 1e6)) // the way has become longer
 			rate = base * num("RATE2", 1)                        // or the link faster

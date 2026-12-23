@@ -705,10 +705,18 @@ index 7cf16d4..ff35dd2 100644
  	if err != nil {
  		return finish(err)
 diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
-index 77be4c2..042d722 100644
+index 77be4c2..75c0cd8 100644
 --- a/proxy/vless/outbound/outbound.go
 +++ b/proxy/vless/outbound/outbound.go
-@@ -44,6 +44,17 @@ type Handler struct {
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	gotls "crypto/tls"
+ 	"reflect"
++	"sync/atomic"
+ 	"time"
+ 	"unsafe"
+ 
+@@ -44,6 +45,17 @@ type Handler struct {
  	serverPicker  protocol.ServerPicker
  	policyManager policy.Manager
  	cone          bool
@@ -726,7 +734,7 @@ index 77be4c2..042d722 100644
  }
  
  // New creates a new VLess outbound handler.
-@@ -64,6 +75,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
+@@ -64,6 +76,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
  		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
  		cone:          ctx.Value("cone").(bool),
  	}
@@ -735,7 +743,7 @@ index 77be4c2..042d722 100644
  
  	return handler, nil
  }
-@@ -85,7 +98,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -85,7 +99,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  			return retry.Stop(err) // the client has gone: dialing again only burns CPU
  		}
  		var err error
@@ -744,12 +752,20 @@ index 77be4c2..042d722 100644
  		if err != nil {
  			if ctx.Err() != nil {
  				return retry.Stop(err)
-@@ -247,7 +260,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -192,6 +206,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 		request.Port = net.Port(666)
+ 	}
+ 
++	var asked atomic.Int64 // see paceFlow
+ 	postRequest := func() error {
+ 		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
+ 
+@@ -247,7 +262,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  			// and a transparent-proxy inbound may splice it straight into conn (package uplink)
  			var handoff *uplink.Handoff
  			if requestAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
 -				handoff = uplink.Offer(ctx, conn, timer)
-+				flow := h.pace.flow(conn, true)
++				flow := h.pace.flow(conn, true, &asked)
 +				defer flow.close()
 +				var pace uplink.Pace
 +				if flow != nil {
@@ -759,21 +775,21 @@ index 77be4c2..042d722 100644
  			}
  			// from clientReader.ReadMultiBuffer to serverWriter.WriteMultiBuffer
  			err = buf.Copy(clientReader, serverWriter, buf.UpdateActivity(timer))
-@@ -276,6 +295,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -276,6 +297,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
  
  		if requestAddons.Flow == "" && responseAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
  			if s := newDownlinkSplice(ctx, conn); s != nil {
-+				s.flow = h.pace.flow(conn, false)
++				s.flow = h.pace.flow(conn, false, &asked)
 +				defer s.flow.close()
  				if err := s.run(ctx, clientWriter, timer); err != nil {
  					return errors.New("failed to transfer response payload").Base(err).AtInfo()
  				}
 diff --git a/proxy/vless/outbound/pace.go b/proxy/vless/outbound/pace.go
 new file mode 100644
-index 0000000..27fed6f
+index 0000000..10ab370
 --- /dev/null
 +++ b/proxy/vless/outbound/pace.go
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,499 @@
 +package outbound
 +
 +import (
@@ -822,9 +838,13 @@ index 0000000..27fed6f
 +	paceAfter    = 256 << 10 // bytes before a connection is looked at
 +	paceMinRate  = 128 << 10 // bytes/s: a slower link is left alone
 +	paceBulk     = 16 << 10  // bytes/s: a connection that counts as one of the big ones
-+	paceTicks    = 16        // the rate is the best of so many
++	paceTicks    = 48        // the rate is the best of so many: a dip of the cell must not throttle what follows
 +	paceMinWin   = 32 << 10
 +	paceMaxWin   = 4 << 20
++	paceSustain  = 3 * time.Second // of moving without a pause or a new request before a connection is limited,
++	paceSustainN = 4 << 20         // and so many bytes
++	paceRequest  = 120             // bytes: less is HTTP/2 housekeeping
++	pacePause    = 700 * time.Millisecond
 +	paceProbe    = 1200 * time.Millisecond // no handshake for so long: make one
 +	paceBlind    = 5 * time.Second         // no handshake for so long: no limits
 +	paceDrain    = 2 * time.Minute         // between checks of the base
@@ -882,7 +902,11 @@ index 0000000..27fed6f
 +	win    atomic.Int64 // set, for allow
 +	speed  atomic.Int64 // rate, for allow
 +	closed bool
-+	unack  int64 // sent and not acknowledged at the last tick
++	since  time.Time     // moving without a pause or a request since
++	run    int64         // bytes since then
++	asked  *atomic.Int64 // when the client last sent a request on this connection (paceClock)
++	moved  time.Time     // the last tick that moved something
++	unack  int64         // sent and not acknowledged at the last tick
 +}
 +
 +func (p *pacer) init(probe func()) {
@@ -890,7 +914,7 @@ index 0000000..27fed6f
 +	p.down.p, p.up.p, p.up.isUp = p, p, true
 +}
 +
-+func (p *pacer) flow(conn net.Conn, up bool) *paceFlow {
++func (p *pacer) flow(conn net.Conn, up bool, asked *atomic.Int64) *paceFlow {
 +	if !paceOn {
 +		return nil
 +	}
@@ -909,7 +933,7 @@ index 0000000..27fed6f
 +	if up {
 +		s = &p.up
 +	}
-+	return &paceFlow{s: s, conn: tcp}
++	return &paceFlow{s: s, conn: tcp, asked: asked}
 +}
 +
 +func (f *paceFlow) add(n int64) {
@@ -917,6 +941,9 @@ index 0000000..27fed6f
 +		return
 +	}
 +	f.n.Add(n)
++	if f.s.isUp && n >= paceRequest && f.asked != nil {
++		f.asked.Store(paceClock(time.Now()))
++	}
 +	if !f.in {
 +		if f.total += n; f.total < paceAfter {
 +			return
@@ -1026,7 +1053,19 @@ index 0000000..27fed6f
 +		f.rate = (f.rate + r) / 2
 +		f.speed.Store(f.rate)
 +		total += r
-+		if f.rate >= paceBulk {
++		if !s.isUp && f.asked != nil && !f.since.IsZero() && f.asked.Load() > paceClock(f.since) {
++			f.pauseLocked()
++		}
++		if n > 0 {
++			if f.since.IsZero() {
++				f.since = now
++			}
++			f.moved = now
++			f.run += n
++		} else if !s.isUp && now.Sub(f.moved) > pacePause {
++			f.pauseLocked()
++		}
++		if f.big(now) {
 +			bulk++
 +			if best == nil || f.rate > best.rate {
 +				best = f
@@ -1034,6 +1073,9 @@ index 0000000..27fed6f
 +		}
 +	}
 +	if el > max(3*every, time.Second) { // after a pause: that was no measurement
++		for f := range s.flows {
++			f.pauseLocked()
++		}
 +		if el > 30*time.Second {
 +			s.ring = [paceTicks]int64{}
 +			s.releaseLocked()
@@ -1108,7 +1150,7 @@ index 0000000..27fed6f
 +		if draining {
 +			win = rate * int64(base) / int64(time.Second) / 2
 +		}
-+		s.applyLocked(win, bulk, draining)
++		s.applyLocked(now, win, bulk, draining)
 +	}
 +	p.mu.Unlock()
 +	if probe != nil {
@@ -1188,19 +1230,40 @@ index 0000000..27fed6f
 +func (s *paceSide) releaseLocked() {
 +	s.win = 0
 +	for f := range s.flows {
-+		if f.set > 0 {
-+			f.set = 0
-+			f.win.Store(0)
-+			if !s.isUp {
-+				setWindow(f.conn, paceMaxWin)
-+			}
++		f.releaseLocked()
++	}
++}
++
++func (f *paceFlow) releaseLocked() {
++	if f.set > 0 {
++		f.set = 0
++		f.win.Store(0)
++		if !f.s.isUp {
++			setWindow(f.conn, paceMaxWin)
 +		}
 +	}
 +}
 +
++// pauseLocked: videos and pages come in pieces, with a request before each and
++// often a pause. Somebody waits for every piece, so none of them is limited; a
++// download is one request and then nothing but data.
++func (f *paceFlow) pauseLocked() {
++	f.since, f.run = time.Time{}, 0
++	f.releaseLocked()
++}
++
++// big tells whether the connection is one to limit.
++func (f *paceFlow) big(now time.Time) bool {
++	if f.s.isUp { // waiting for room costs an upload nothing
++		return f.rate >= paceBulk
++	}
++	return f.rate >= paceBulk && !f.since.IsZero() && now.Sub(f.since) >= paceSustain && f.run >= paceSustainN
++}
++
 +// applyLocked shares win among the big connections: most of it by what they
-+// carry, some of it evenly so that a new one can grow.
-+func (s *paceSide) applyLocked(win, bulk int64, draining bool) {
++// carry, some of it evenly so that a new one can grow. What the others carry is
++// left to them.
++func (s *paceSide) applyLocked(now time.Time, win, bulk int64, draining bool) {
 +	var all int64
 +	for f := range s.flows {
 +		if f.rate >= paceBulk {
@@ -1208,7 +1271,7 @@ index 0000000..27fed6f
 +		}
 +	}
 +	for f := range s.flows {
-+		if f.rate < paceBulk {
++		if !f.big(now) {
 +			continue
 +		}
 +		w := win*4/5*f.rate/all + win/5/bulk
@@ -1228,10 +1291,10 @@ index 0000000..27fed6f
 +}
 diff --git a/proxy/vless/outbound/pace_test.go b/proxy/vless/outbound/pace_test.go
 new file mode 100644
-index 0000000..52cf72c
+index 0000000..9c1c455
 --- /dev/null
 +++ b/proxy/vless/outbound/pace_test.go
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,249 @@
 +//go:build linux
 +
 +package outbound
@@ -1240,6 +1303,7 @@ index 0000000..52cf72c
 +	"io"
 +	"net"
 +	"sync"
++	"sync/atomic"
 +	"testing"
 +	"time"
 +)
@@ -1392,7 +1456,7 @@ index 0000000..52cf72c
 +		wg.Add(1)
 +		go func() {
 +			defer wg.Done()
-+			f := p.flow(a, i%2 == 0)
++			f := p.flow(a, i%2 == 0, nil)
 +			go func() { time.Sleep(time.Duration(200+20*i) * time.Millisecond); f.close() }()
 +			for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
 +				f.allow()
@@ -1458,6 +1522,26 @@ index 0000000..52cf72c
 +	now := time.Now()
 +	if a, b := paceClock(now), paceClock(now.Add(time.Second)); b-a != int64(time.Second) || a < 0 || a > int64(time.Hour) {
 +		t.Fatal(a, b)
++	}
++}
++
++// Pieces of a video: a request before each of them. They are never limited, and
++// a download next to them is.
++func TestPaceVideo(t *testing.T) {
++	s := newSim(t, 2)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	var asked atomic.Int64
++	video, download := s.fs[0], s.fs[1]
++	video.asked = &asked
++	for i := range 20 {
++		s.run(1500*time.Millisecond, 5<<20, 50*time.Millisecond)
++		if video.win.Load() != 0 {
++			t.Fatal("video limited at piece", i)
++		}
++		asked.Store(paceClock(s.now))
++	}
++	if download.win.Load() == 0 {
++		t.Fatal("download not limited")
 +	}
 +}
 diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
