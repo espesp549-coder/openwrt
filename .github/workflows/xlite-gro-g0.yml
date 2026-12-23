@@ -45,6 +45,7 @@ jobs:
         run: |
           K=$(sudo find g0-out -name xlite_gro.ko | head -1); [ -n "$K" ]
           echo "KO-SHA256 $(sudo sha256sum "$K")"; echo "KO-BEGIN"; sudo gzip -9nc "$K" | base64 -w 200; echo "KO-END"
+          P="$(dirname "$K")/precheck.sh"; echo "PC-SHA256 $(sudo sha256sum "$P")"; echo "PC-BEGIN"; sudo gzip -9nc "$P" | base64 -w 200; echo "PC-END"
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
