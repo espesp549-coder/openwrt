@@ -14,6 +14,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `REPORT.md` | Full report of all the work, in Arabic: goals, features, defects found and fixed, numbers, limits |
 | `UI-GUIDE.md` | For whoever builds the panel: every change explained, all switches, the statistics file (Arabic) |
 | `bench/` | The simulators and measuring scripts |
+| `docs/` | Four Arabic files that hold everything: project and device, all changes, measurements and defects, build/run/panel |
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
