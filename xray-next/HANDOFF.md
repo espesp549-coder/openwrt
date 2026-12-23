@@ -13,6 +13,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `README.md` | Description, measurements, all switches (Arabic) |
 | `UI-GUIDE.md` | For whoever builds the panel: every change explained, all switches, the statistics file (Arabic) |
 | `bench/` | The simulators and measuring scripts |
+| `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
 
 Build with `build.sh`. A plain `go build` misses the overlay (and `GODEBUG=goindex=0` is needed, or go ignores it).
 Go 1.24.7. The result must have sha256 `2e72ecf6f75ee5b8b4f03937b778cffe50a761a25332ce5e82a0b5581d5bb2dd`.

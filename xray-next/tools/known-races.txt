@@ -1,0 +1,5 @@
+# Race reports that come from official Xray code, not from the patches. One function per line: a report
+# whose two racing frames are both listed here is reported as INFO, not FAIL. Add a line only after
+# checking that the same race happens without 2-warm.patch.
+transport/internet/headers/http.(*Conn).Close
+transport/internet/headers/http.(*Conn).Write
