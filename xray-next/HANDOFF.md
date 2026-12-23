@@ -11,6 +11,7 @@ low ping during transfers. The transports that matter most: VLESS + httpupgrade 
 | `overlay/` | Replacements for Go's own files: 32-bit Poly1305, X25519, P-256; sysmon wakes every 1 ms, not 20 us |
 | `build.sh` | Downloads the official source, applies both patches and the overlay, builds `./xray`. `./build.sh test` runs the tests first |
 | `README.md` | Description, measurements, all switches (Arabic) |
+| `REPORT.md` | Full report of all the work, in Arabic: goals, features, defects found and fixed, numbers, limits |
 | `UI-GUIDE.md` | For whoever builds the panel: every change explained, all switches, the statistics file (Arabic) |
 | `bench/` | The simulators and measuring scripts |
 | `tools/` | `verify.sh` (all checks against the original, one report), `devtree.sh` (working tree), `device-check.sh` (for the router), `known-races.txt` |
