@@ -2589,10 +2589,10 @@ index 0000000..ec8e782
 +}
 diff --git a/proxy/vless/outbound/live.go b/proxy/vless/outbound/live.go
 new file mode 100644
-index 0000000..b0fdfa3
+index 0000000..c11f4fc
 --- /dev/null
 +++ b/proxy/vless/outbound/live.go
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,372 @@
 +package outbound
 +
 +// live finds a dead server connection while it moves data, and leaves a quiet
@@ -2734,6 +2734,12 @@ index 0000000..b0fdfa3
 +	delete(s.all, c)
 +	delete(s.active, c)
 +	delete(s.quiet, c)
++	if s.running && len(s.active) == 0 && len(s.quiet) == 0 {
++		select { // let loop end now, not at the next slot
++		case s.kick <- struct{}{}:
++		default:
++		}
++	}
 +	s.mu.Unlock()
 +}
 +
@@ -2761,7 +2767,7 @@ index 0000000..b0fdfa3
 +		// TCP_USER_TIMEOUT counted from the last receive a probe answered a little
 +		// late would drop a healthy connection. First probe liveIdle from now; the
 +		// limit follows (loop) once something arrives or data waits for an ACK.
-+		setKeepAlive(c.tcp, keepAlive{int((since+time.Second-1)/time.Second) + liveIdle, liveIntvl, liveCnt, 0})
++		setKeepAlive(c.tcp, keepAlive{idleSecs(since + liveIdle*time.Second), liveIntvl, liveCnt, 0})
 +		c.pending = true
 +	} else {
 +		setKeepAlive(c.tcp, liveKeep)
@@ -2841,7 +2847,9 @@ index 0000000..b0fdfa3
 +					delete(s.quiet, c)
 +					continue
 +				}
-+				align(c, now)
++				if !align(c, now) {
++					delete(s.quiet, c) // closed under us (lost)
++				}
 +			}
 +			s.quietDue = time.Time{}
 +		}
@@ -2882,26 +2890,32 @@ index 0000000..b0fdfa3
 +// align gives c its quiet settings, with the first probe at the next slot of
 +// the grid. A connection whose last probe was not answered is left alone, so
 +// the kernel's count of unanswered probes runs on as configured.
-+func align(c *liveConn, now time.Time) {
++func align(c *liveConn, now time.Time) bool {
 +	ti, ok := tcpTimes(c.tcp)
 +	if !ok {
-+		return
++		return false
 +	}
 +	since := min(ti.ackRecv, ti.dataRecv) // what the kernel counts its idle time from
 +	if c.setIdle > 0 && since >= time.Duration(c.setIdle)*time.Second {
-+		return // the probe went out and has no answer yet: probes under way
++		return true // the probe went out and has no answer yet: probes under way
 +	}
 +	if c.quiet.idle != int(liveSlot/time.Second) {
 +		if c.setIdle == 0 {
 +			setKeepAlive(c.tcp, c.quiet) // a configured interval: kept as it is
 +			c.setIdle = -1
 +		}
-+		return
++		return true
 +	}
 +	k := c.quiet
-+	k.idle = int((since + nextSlot(now, liveSlot).Sub(now) + time.Second - 1) / time.Second)
++	k.idle = idleSecs(since + nextSlot(now, liveSlot).Sub(now))
 +	setKeepAlive(c.tcp, k)
 +	c.setIdle = k.idle
++	return true
++}
++
++// idleSecs is d in whole seconds, rounded up, within what TCP_KEEPIDLE takes.
++func idleSecs(d time.Duration) int {
++	return min(max(int((d+time.Second-1)/time.Second), 1), 32767)
 +}
 +
 +// lost closes the server connections opened from an address the router no
