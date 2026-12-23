@@ -16,9 +16,9 @@
 - **النوى الأربعة** وصلت من المستخدم كملفات مرفوعة (`vmlinux_MR1100_*.bin`). **لا ترفعها للـ repo.** الفحص عليها: `gen_kc.py` على النسخة المرجعية وبعدها `kc check` على كل وحدة.
 
 الباقي بالترتيب:
-1. اقرا job الـ build (سطور `PROVEN`، `12.05.05.00`، `PROVE:`، `G4`)، وبعدها المجموعات.
-2. خذ `xlite_gro_kc.h` من بين `KC-BEGIN`/`KC-END` (base64 + gzip) وحطه بـ `xlite_gro/`، وادفعه بـ `[skip ci]`.
-3. شغّل G0 مرة وحدة: لازم يطلع نفس الجدول ونفس sha256 مال الـ .ko.
+1. خلص: job الـ build ناجح. G4 PASS، `PROVE: PASS`، و`xlite_gro.ko` = `71ab193a1a57c3aee93cc2803d8a0ed776804c484aa8c4a7ebc4f4a798ddf8f8`. باقي قراءة المجموعات.
+2. خلص: `xlite_gro/xlite_gro_kc.h` مرفوع، وينجح على النوى الأربعة.
+3. G0 بدا بعد هذا الـ commit (workflow `xlite-gro G0` على الفرع): لازم يطلع نفس الجدول ونفس sha256 مال الـ .ko.
 4. حدّث التقرير، ودز للمستخدم: `xlite_gro.ko`، السورس، `precheck.sh`، التقرير، `SHA256SUMS`.
 
 الفرع `xlite-gro-kernels` مال جلسة ثانية: قراءة بس.
