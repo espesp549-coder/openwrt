@@ -1,7 +1,8 @@
 # xlite_gro r10.2: G0 and G5 report
 
-**Verdict: NOT ready for the router.** G0 passes and every file that arrived complete matched its sha256, but the test system can hang when
-50 downloads start at once with the module on, the cause is not known, and the mode checks did not pass.
+**Verdict: NOT ready for unattended use on the router.** G0 passes, every file that arrived complete matched its sha256, and the
+hang was traced to QEMU's own code, not to the module. But the mode checks did not all pass: under 50 parallel downloads the
+module's safety limit (`max_poll_us`) still switched it off in some rounds, including in mode B (`mg=1`).
 
 All tests ran on GitHub Actions in QEMU (TCG, one vCPU). Nothing was loaded on a router.
 QEMU speed and CPU figures are only a hint, not a measurement of the device.
@@ -51,7 +52,35 @@ Run [51203943541](https://github.com/espesp549-coder/openwrt/actions/runs/512039
 Group A: test 3 is 1.6% slower than with the module off (limit: not slower). In test 4 the lease expired before the
 traffic, so nothing was diverted; sha 50/50.
 
-## Modes
+## Modes, last round (hang workaround on)
+
+Run [51241210193](https://github.com/espesp549-coder/openwrt/actions/runs/51241210193), same module sha256, guest booted with `norandmaps` (see "The hang"). Pass conditions unchanged.
+Each cell: Mbit/s / segments per skb / CPU ms per MB. Runners differ in speed.
+
+| Mode | Result | 1 GB | splice proxy | LAN forward | 50 downloads x3 | Rounds in which the module switched itself off |
+|---|---|---|---|---|---|---|
+| Z (off) | PASS | 41 / - / 201 | 26 / - / 314 | 36 / - / 233 | 50, 50, 50 | off by design |
+| Y (off) | PASS | 43 / - / 192 | 32 / - / 259 | 39 / - / 211 | 50, 50, 50 | off by design |
+| A | FAIL | 60 / 10.9 / 139 | 36 / 9.1 / 232 | 46 / 11.5 / 181 | 50, 50, 50 | 2, 3 (`max_poll_us`) |
+| A x1 | PASS | 84 / 14.1 / 100 | 47 / 13.4 / 175 | 59 / 12.2 / 140 | 50, 50, 50 | none |
+| A x2 | FAIL | 41 / 10.6 / 200 | 22 / 5.1 / 379 | 32 / 11.6 / 257 | 50, 50, 50 | 2, 3 (`max_poll_us`) |
+| A x3 | FAIL | 60 / 12.4 / 138 | 31 / 5.3 / 269 | 45 / 11.3 / 185 | 50, 50, 50 | 1, 3 (`max_poll_us`), and kernel lines |
+| r8 A | FAIL | 39 / 8.4 / 212 | 19 / 3.7 / 441 | 28 / 8.3 / 295 | 50, 50, 50 | 1, 2, 3 (`max_poll_us`) |
+| B | FAIL | 129 / 18.7 / 65 | 45 / 4.9 / 183 | 73 / 18.0 / 114 | 50, 50, 50 | 3 (`max_poll_us`) |
+| C | FAIL | 102 / 20.0 / 82 | 53 / 21.8 / 157 | 50 / 13.1 / 166 | 50, 50, 50 | 1, 2 (`max_poll_us`) |
+| D | PASS | 49 / 10.9 / 169 | 29 / 10.6 / 288 | 32 / 10.3 / 260 | 50, 50, 50 | none |
+| E | FAIL | 72 / 14.7 / 116 | 49 / 27.8 / 170 | 41 / 10.9 / 204 | 50, 50, 50 | none; failed on one `hrtimer` line |
+
+- All downloads matched: 1650 of 1650 in the parallel rounds, 176 of 176 slow ones, and all large files. No hang.
+- Group A (tests 0-5, 10, 11), smoke and R10Q PASS. Group A had failed in the previous full run.
+- Kernel lines: A x3 has `hrtimer: interrupt took 381 us` and `RT throttling`, both after the trip at 284 s in the same round.
+  E has `hrtimer: interrupt took 1.12 ms` at the start of its first 50 downloads, with the module on. The five module-off jobs with
+  `norandmaps` have none. One line in one run does not show whether the module plays a part; open.
+- B's 129 Mbit/s is one run on one runner. Do not read it as a gain over A by itself.
+
+## Modes, earlier full run
+
+Run [51203943541](https://github.com/espesp549-coder/openwrt/actions/runs/51203943541), without the workaround.
 
 Z and Y: module loaded but off. A: `mg=0` (the r9 path). B: `mg=1`. C: + `mg_any=1`. D: + `run_due=1`. E: + `ackf=1`.
 A, B, Z use the plain server; C, D, E, Y the one that writes 3-12 KB, so compare only inside those two sets.
@@ -84,26 +113,44 @@ Each cell: Mbit/s / segments per skb / CPU ms per MB. Runners differ in speed.
 - `af_*` counters: E in run 51194661167: LAN forward 138512 ACKs seen, 109604 dropped, 28908 sent; splice 108111 / 95051 / 13060.
 - `mg_badsum`, `mg_nomem`, `mg_unsup` stayed 0 in the 51194661167 mode runs.
 
-## The hang (open)
+## The hang: the time goes into QEMU's own code
 
-At the start of 50 parallel downloads the guest stops running user programs. One vCPU loops in softirq.
+At the start of 50 parallel downloads the guest stopped running user programs. Seen 9 times: 6 with r10.2, 3 with r8, all with `mg=0`.
 
-| Setting | Hung |
-|---|---|
-| r10.2, `mg=0` | 2 of 6 runs (51194661167 MA, 51203943541 MAx3), did not recover |
-| r8, same settings | 1 of 4 runs, recovered after about 18 min |
-| r10.2, `mg=1` (B-E) | 0 of 8 runs |
-| module off (Z, Y) | 0 of 4 runs |
+**Measured.** In two hangs (run [51238656784](https://github.com/espesp549-coder/openwrt/actions/runs/51238656784), 3000 samples each, function names from
+the matching debug symbols) about 99% of the vCPU thread's time is in QEMU's `notdirty_write` -> `page_collection_lock` and its helpers, and about
+0% in guest code. QEMU walks the list of all its translations of a page on each write to that page. A real CPU has no such path, so this
+hang cannot happen on the router. The other seven hangs were not profiled; most of them stood at the same guest instruction.
 
-- Not new in r10.2: r8 does it too, at the same place.
-- `hang_probe.py` took 30 vCPU samples in each of the two probed hangs. None shows an `xlite_gro` address. They show the TCP
-  zero-window probe timer, SLUB debugging, timer interrupts and `fake_rmnet` (test only).
-- It went on after the lease had expired and diverting had stopped.
-- Not proven: that the module plays no part. It was never seen with the module off, but 4 runs are too few to say.
-- The test kernel is much slower than a normal one (TCG, SLUB debugging on every allocation, sender and receiver on one vCPU).
+**Inferred, not proven.** ASLR makes QEMU keep a new translation of the same page for each program start, so the list grows; the page is
+then reused as the kernel stack of a new thread. `norandmaps` should prevent that.
+
+**Test of that idea** (run [51241210193](https://github.com/espesp549-coder/openwrt/actions/runs/51241210193), each job about 10 minutes of repeated 50-download starts after many program starts):
+
+| Setting | Jobs | Starts | Hang | `RT throttling` |
+|---|---|---|---|---|
+| module off, ASLR on | 4 | 54 | 0 | 4 of 4 jobs |
+| `mg=0`, ASLR on | 1 | 16 | 0 | 1 of 1 |
+| module off, `norandmaps` | 3 | 53 | 0 | 0 of 3 |
+
+- It did **not** reproduce the full hang, so the hang itself has still never been seen with the module off or with `mg=1`.
+- It does show that the throttling line needs no module, and that it went away with `norandmaps`, which fits the idea.
+- With `norandmaps` the five mode A jobs (4 r10.2, 1 r8) did not hang. Before it was 3 of 10, so five clean jobs are support, not proof.
+
+| Earlier hunt run | What was tried | Hangs |
+|---|---|---|
+| 51215670447 | about 750 starts of 50 downloads alone | 0 |
+| 51219041146 | a 600 MB file first | 2 (r10.2 without SLUB debugging, r8) |
+| 51230696470 | the same, about 120 starts | 0 |
+| 51235042397 | a 1 GB file first; small translation buffer | 2 (r10.2, r8) |
+| 51238656784 | a 1 GB file first; many copies of bash | 2 (r10.2) |
+
+Tried and dropped as causes: pauses of the host, a full translation buffer, too little host CPU.
 
 ## Other open points
 
+- `max_poll_us` (5 ms for one poll) trips under 50 parallel downloads in QEMU, with r8 as well. The trip is safe: traffic goes on without
+  merging. The limit was not raised. How often it trips on the router with r10.2 is not known.
 - Throttling, stall and `hrtimer` lines appear with r8, r10.2 and with the module off. They stay FAIL in CI.
 - The single 47/50 in run 51158549087 (sizes not recorded then) is probably the same connection resets seen since; not proven.
 - Test 3 is within its own noise and fails or passes by a few percent.
@@ -114,4 +161,7 @@ At the start of 50 parallel downloads the guest stops running user programs. One
 - Smoke was rerun once in 51158549087. Full groups wait for the build only, not for smoke.
 - Runs 51186580451, 51194661167 (MA only) and 51203568895 were cancelled by later pushes.
 - G0 prints the module as text in its log, because this session cannot download artifacts.
+- Added after the full run: six hunt runs for the hang, host-side profiling of QEMU, and the boot option `norandmaps` for all test groups
+  except the hunt groups. It changes the test guest only. The router may use ASLR; the module does not depend on it.
+- One hunt job (HAdmx2 in 51238656784) was cancelled by a later push.
 - 7 of the 8 allowed fix cycles used. No test was loosened.
