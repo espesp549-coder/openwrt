@@ -67,13 +67,11 @@ ip_rcv
 rmnet_rx_handler
 __rmnet_deliver_skb
 rmnet_ingress_handler
-rmnet_map_ingress_handler
 _rmnet_map_ingress_handler
 rmnet_map_deaggregate
 rmnet_map_checksum_downlink_packet
 rmnet_ingress_deliver_packet
 rmnet_associate_network_device
-_rmnet_set_ingress_data_format
 rmnet_vnd_rx_fixup
 rmnet_vnd_do_flow_control
 skb_release_data
@@ -83,7 +81,6 @@ __copy_skb_header
 skb_gro_receive
 skb_segment
 skb_clone
-pskb_copy
 skb_put
 skb_push
 skb_pull
@@ -111,7 +108,6 @@ kallsyms_on_each_symbol
 sprint_symbol
 __sprint_symbol
 kallsyms_lookup
-kallsyms_expand_symbol
 get_symbol_pos
 zlib_inflate
 zlib_inflateInit2
@@ -124,7 +120,6 @@ memset
 simple_strtoul
 strlen
 __memzero
-page_address
 ether_setup
 register_netdevice
 __run_hrtimer
