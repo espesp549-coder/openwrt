@@ -1,0 +1,3490 @@
+diff --git a/app/log/log.go b/app/log/log.go
+index da69d3b..729620f 100644
+--- a/app/log/log.go
++++ b/app/log/log.go
+@@ -37,6 +37,7 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
+ 		return nil, err
+ 	}
+ 
++	log.SetLevel(config.ErrorLogLevel)
+ 	errors.LogDebug(ctx, "Logger started")
+ 	return g, nil
+ }
+diff --git a/app/proxyman/outbound/handler.go b/app/proxyman/outbound/handler.go
+index bc9c635..acd0c64 100644
+--- a/app/proxyman/outbound/handler.go
++++ b/app/proxyman/outbound/handler.go
+@@ -204,6 +204,11 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
+ 				goto out
+ 			}
+ 			test(h.xudp.Dispatch(ctx, link))
++			if ob.Target.Port == 53 {
++				if w, ok := h.proxy.(interface{ Expect(internet.Dialer) }); ok {
++					w.Expect(h) // a name is looked up: a connection to it is about to come
++				}
++			}
+ 			return
+ 		}
+ 		if h.mux.Enabled {
+diff --git a/common/crypto/arm_test.go b/common/crypto/arm_test.go
+new file mode 100644
+index 0000000..71f2451
+--- /dev/null
++++ b/common/crypto/arm_test.go
+@@ -0,0 +1,103 @@
++package crypto_test
++
++import (
++	"crypto/ecdh"
++	"crypto/elliptic"
++	"crypto/sha256"
++	"encoding/hex"
++	"math/big"
++	"math/rand"
++	"testing"
++
++	"golang.org/x/crypto/chacha20poly1305"
++)
++
++// The digests come from Go's own code. The 32-bit ARM build replaces some of it
++// (build.sh, overlay/) and has to arrive at the same ones.
++func TestSameAsStandard(t *testing.T) {
++	r := rand.New(rand.NewSource(7))
++	b := func(n int) []byte { // random, often with long runs of ones or zeros
++		x := make([]byte, n)
++		r.Read(x)
++		switch r.Intn(8) {
++		case 0:
++			for i := range x {
++				x[i] = 255
++			}
++		case 1:
++			for i := n / 3; i < n; i++ {
++				x[i] = 255
++			}
++		case 2:
++			clear(x[n/4 : n*3/4])
++		}
++		return x
++	}
++	h := sha256.New()
++	check := func(name, want string) {
++		if got := hex.EncodeToString(h.Sum(nil)[:8]); got != want {
++			t.Errorf("%s: %s", name, got)
++		}
++		h.Reset()
++	}
++
++	for i := range 1500 {
++		k, _ := ecdh.X25519().NewPrivateKey(b(32))
++		pb := b(32)
++		if i%5 == 0 { // around the prime
++			for j := range pb {
++				pb[j] = 255
++			}
++			pb[0] = byte(200 + i/5%56)
++			if i%2 == 0 {
++				pb[31] = 127
++			}
++		}
++		p, _ := ecdh.X25519().NewPublicKey(pb)
++		s, err := k.ECDH(p)
++		h.Write(k.PublicKey().Bytes())
++		h.Write(s)
++		if err != nil {
++			h.Write([]byte("err"))
++		}
++	}
++	check("X25519", "3ed309c56b561461")
++
++	for i := range 6000 {
++		a, _ := chacha20poly1305.New(b(32))
++		n := r.Intn(200)
++		if i%50 == 0 {
++			n = r.Intn(17000)
++		}
++		m := b(n)
++		ad := b(r.Intn(40))
++		no := b(12)
++		c := a.Seal(nil, no, m, ad)
++		h.Write(c)
++		if d, err := a.Open(nil, no, c, ad); err != nil || string(d) != string(m) {
++			t.Fatal("cannot open its own message")
++		}
++		c[r.Intn(len(c))] ^= 1
++		if _, err := a.Open(nil, no, c, ad); err == nil {
++			t.Fatal("forgery accepted")
++		}
++	}
++	check("ChaCha20-Poly1305", "ab6b6b6b19da67be")
++
++	c := elliptic.P256()
++	for i := range 250 {
++		k := b(32)
++		if i%4 == 0 {
++			k = new(big.Int).Sub(c.Params().N, big.NewInt(int64(i))).Bytes()
++		}
++		x, y := c.ScalarBaseMult(k)
++		h.Write(x.Bytes())
++		h.Write(y.Bytes())
++		if x.Sign() != 0 {
++			x, y = c.ScalarMult(x, y, b(32))
++			h.Write(x.Bytes())
++			h.Write(y.Bytes())
++		}
++	}
++	check("P-256", "8be8508b5c0b2896")
++}
+diff --git a/common/errors/errors.go b/common/errors/errors.go
+index 7a35f25..571aa07 100644
+--- a/common/errors/errors.go
++++ b/common/errors/errors.go
+@@ -171,6 +171,11 @@ func LogErrorInner(ctx context.Context, inner error, msg ...interface{}) {
+ }
+ 
+ func doLog(ctx context.Context, inner error, severity log.Severity, msg ...interface{}) {
++	// building a message that nobody will see is a good part of the work of
++	// opening a connection
++	if level := log.Level(); severity > level && (inner == nil || GetSeverity(inner) > level) {
++		return
++	}
+ 	pc, _, _, _ := runtime.Caller(2)
+ 	details := runtime.FuncForPC(pc).Name()
+ 	if len(details) >= trim {
+diff --git a/common/log/log.go b/common/log/log.go
+index fbc2a50..159629d 100644
+--- a/common/log/log.go
++++ b/common/log/log.go
+@@ -2,6 +2,7 @@ package log // import "github.com/xtls/xray-core/common/log"
+ 
+ import (
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/xtls/xray-core/common/serial"
+ )
+@@ -34,6 +35,16 @@ func Record(msg Message) {
+ 
+ var logHandler syncHandler
+ 
++var level atomic.Int32
++
++func init() { level.Store(int32(Severity_Debug)) }
++
++// Level is the least severe kind of GeneralMessage that is still wanted.
++func Level() Severity { return Severity(level.Load()) }
++
++// SetLevel lets callers skip messages the handler would drop.
++func SetLevel(s Severity) { level.Store(int32(s)) }
++
+ // RegisterHandler registers a new handler as current log handler. Previous registered handler will be discarded.
+ func RegisterHandler(handler Handler) {
+ 	if handler == nil {
+@@ -61,4 +72,5 @@ func (h *syncHandler) Set(handler Handler) {
+ 	defer h.Unlock()
+ 
+ 	h.Handler = handler
++	SetLevel(Severity_Debug) // until the handler says otherwise
+ }
+diff --git a/common/mux/client.go b/common/mux/client.go
+index 764cc4d..46647fb 100644
+--- a/common/mux/client.go
++++ b/common/mux/client.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"io"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/xtls/xray-core/common"
+@@ -175,6 +176,7 @@ type ClientWorker struct {
+ 	done           *done.Instance
+ 	timer          *time.Ticker
+ 	strategy       ClientStrategy
++	asked          atomic.Int64 // when the oldest lookup was sent since the server last said anything, 0: none
+ }
+ 
+ var (
+@@ -215,9 +217,23 @@ func (m *ClientWorker) GetTimer() *time.Ticker {
+ 	return m.timer
+ }
+ 
++// staleAfter without a byte from the server after a lookup: the connection may
++// have died silently (another cell, a new address), so new sessions go to
++// another one. If the server is only slow, its next byte puts this one back.
++const staleAfter = 3 * time.Second
++
++func (m *ClientWorker) stale() bool {
++	at := m.asked.Load()
++	return at != 0 && time.Since(time.UnixMilli(at)) > staleAfter
++}
++
++// emptyTicks (16 s each) without a session close the connection.
++const emptyTicks = 4
++
+ func (m *ClientWorker) monitor() {
+ 	defer m.timer.Stop()
+ 
++	empty := 0
+ 	for {
+ 		select {
+ 		case <-m.done.Wait():
+@@ -227,7 +243,16 @@ func (m *ClientWorker) monitor() {
+ 			return
+ 		case <-m.timer.C:
+ 			size := m.sessionManager.Size()
+-			if size == 0 && m.sessionManager.CloseIfNoSession() {
++			if size > 0 {
++				empty = 0
++				continue
++			}
++			// keep it for the next page: opening a new one costs that page's
++			// first lookup several round trips
++			if empty++; empty < emptyTicks && !m.stale() {
++				continue
++			}
++			if m.sessionManager.CloseIfNoSession() {
+ 				common.Must(m.done.Close())
+ 			}
+ 		}
+@@ -284,24 +309,39 @@ func (m *ClientWorker) IsClosing() bool {
+ // IsFull returns true if this ClientWorker is unable to accept more connections.
+ // it might be because it is closing, or the number of connections has reached the limit.
+ func (m *ClientWorker) IsFull() bool {
+-	if m.IsClosing() || m.Closed() {
++	if m.IsClosing() || m.Closed() || m.stale() {
+ 		return true
+ 	}
+ 
+ 	sm := m.sessionManager
+-	if m.strategy.MaxConcurrency > 0 && sm.Size() >= int(m.strategy.MaxConcurrency) {
++	if m.strategy.MaxConcurrency > 0 && sm.Load() >= int(m.strategy.MaxConcurrency) {
+ 		return true
+ 	}
+ 	return false
+ }
+ 
++func isDNS(outbounds []*session.Outbound) bool {
++	if len(outbounds) == 0 {
++		return false
++	}
++	t := outbounds[len(outbounds)-1].Target
++	return t.Network == net.Network_UDP && t.Port == 53
++}
++
+ func (m *ClientWorker) Dispatch(ctx context.Context, link *transport.Link) bool {
+ 	if m.IsFull() {
+ 		return false
+ 	}
+ 
+ 	sm := m.sessionManager
+-	s := sm.Allocate(&m.strategy)
++	var s *Session
++	if outbounds := session.OutboundsFromContext(ctx); isDNS(outbounds) {
++		if s = sm.AllocateDNS(); s != nil {
++			m.asked.CompareAndSwap(0, time.Now().UnixMilli())
++		}
++	} else {
++		s = sm.Allocate(&m.strategy)
++	}
+ 	if s == nil {
+ 		return false
+ 	}
+@@ -376,6 +416,7 @@ func (m *ClientWorker) fetchOutput() {
+ 			}
+ 			break
+ 		}
++		m.asked.Store(0)
+ 
+ 		switch meta.SessionStatus {
+ 		case SessionStatusKeepAlive:
+diff --git a/common/mux/session.go b/common/mux/session.go
+index 8bcb01b..1d0fe70 100644
+--- a/common/mux/session.go
++++ b/common/mux/session.go
+@@ -20,6 +20,8 @@ type SessionManager struct {
+ 	sessions map[uint16]*Session
+ 	count    uint16
+ 	closed   bool
++	dns      int    // live DNS lookups
++	lookups  uint16 // DNS lookups so far
+ }
+ 
+ func NewSessionManager() *SessionManager {
+@@ -47,17 +49,51 @@ func (m *SessionManager) Count() int {
+ 	m.RLock()
+ 	defer m.RUnlock()
+ 
+-	return int(m.count)
++	if m.count >= 65000 { // the ids run out
++		return int(m.count)
++	}
++	return int(m.count - m.lookups)
++}
++
++// maxDNS is how many DNS lookups one connection carries at a time.
++const maxDNS = 256
++
++// Load is the number of sessions the concurrency limit applies to. A lookup is
++// two small packets, but its session stays until it times out: counted like
++// the others, a page with a few names would fill the connection and the next
++// lookup would have to wait for a new one.
++func (m *SessionManager) Load() int {
++	m.RLock()
++	defer m.RUnlock()
++
++	return len(m.sessions) - m.dns
++}
++
++// AllocateDNS is Allocate for a DNS lookup.
++func (m *SessionManager) AllocateDNS() *Session {
++	m.Lock()
++	defer m.Unlock()
++
++	if m.closed || m.dns >= maxDNS || m.count >= 65000 {
++		return nil
++	}
++
++	m.count++
++	m.dns++
++	m.lookups++
++	s := &Session{ID: m.count, parent: m, dns: true}
++	m.sessions[s.ID] = s
++	return s
+ }
+ 
+ func (m *SessionManager) Allocate(Strategy *ClientStrategy) *Session {
+ 	m.Lock()
+ 	defer m.Unlock()
+-	
++
+ 	MaxConcurrency := int(Strategy.MaxConcurrency)
+ 	MaxConnection := uint16(Strategy.MaxConnection)
+ 
+-	if m.closed || (MaxConcurrency > 0 && len(m.sessions) >= MaxConcurrency) || (MaxConnection > 0 && m.count >= MaxConnection) {
++	if m.closed || (MaxConcurrency > 0 && len(m.sessions)-m.dns >= MaxConcurrency) || (MaxConnection > 0 && m.count-m.lookups >= MaxConnection) || m.count >= 65000 {
+ 		return nil
+ 	}
+ 
+@@ -94,6 +130,9 @@ func (m *SessionManager) Remove(locked bool, id uint16) {
+ 		return
+ 	}
+ 
++	if s := m.sessions[id]; s != nil && s.dns {
++		m.dns--
++	}
+ 	delete(m.sessions, id)
+ 
+ 	/*
+@@ -151,6 +190,7 @@ func (m *SessionManager) Close() error {
+ 
+ // Session represents a client connection in a Mux connection.
+ type Session struct {
++	dns          bool
+ 	input        buf.Reader
+ 	output       buf.Writer
+ 	parent       *SessionManager
+diff --git a/common/mux/session_test.go b/common/mux/session_test.go
+index a8491a9..5427238 100644
+--- a/common/mux/session_test.go
++++ b/common/mux/session_test.go
+@@ -49,3 +49,30 @@ func TestSessionManagerClose(t *testing.T) {
+ 		t.Error("not able to close")
+ 	}
+ }
++
++func TestDNSSessions(t *testing.T) {
++	m := NewSessionManager()
++	st := &ClientStrategy{MaxConcurrency: 2, MaxConnection: 3}
++	var last *Session
++	for range 200 {
++		if last = m.AllocateDNS(); last == nil {
++			t.Fatal("full")
++		}
++	}
++	if m.Load() != 0 || m.Count() != 0 || m.Size() != 200 {
++		t.Fatal(m.Load(), m.Count(), m.Size())
++	}
++	a, b := m.Allocate(st), m.Allocate(st)
++	if a == nil || b == nil || a.ID == b.ID || m.Allocate(st) != nil {
++		t.Fatal("ordinary limit")
++	}
++	m.Remove(false, a.ID)
++	m.Remove(false, last.ID)
++	m.Remove(false, last.ID)
++	if m.Load() != 1 || m.Size() != 200 {
++		t.Fatal(m.Load(), m.Size())
++	}
++	if m.Allocate(st) == nil || m.Count() != 3 || m.Allocate(st) != nil {
++		t.Fatal("total limit")
++	}
++}
+diff --git a/common/mux/stale_test.go b/common/mux/stale_test.go
+new file mode 100644
+index 0000000..981ce03
+--- /dev/null
++++ b/common/mux/stale_test.go
+@@ -0,0 +1,49 @@
++package mux
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/pipe"
++)
++
++func TestSilentConnectionIsLeft(t *testing.T) {
++	inR, inW := pipe.New(pipe.WithSizeLimit(64 * 1024))
++	_, outW := pipe.New(pipe.WithSizeLimit(64 * 1024))
++	w, err := NewClientWorker(transport.Link{Reader: inR, Writer: outW}, ClientStrategy{MaxConcurrency: 8})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer w.done.Close()
++	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.UDPDestination(net.LocalHostIP, 53)}})
++	ask := func() bool {
++		r, pw := pipe.New()
++		pw.WriteMultiBuffer(buf.MergeBytes(nil, []byte("question")))
++		return w.Dispatch(ctx, &transport.Link{Reader: r, Writer: pw})
++	}
++	for range 20 {
++		if !ask() {
++			t.Fatal("refused")
++		}
++	}
++	w.asked.Store(time.Now().Add(-2 * staleAfter).UnixMilli())
++	if !w.IsFull() || ask() {
++		t.Fatal("a silent connection is still used")
++	}
++	// a keep-alive frame: the server is there after all
++	b := buf.New()
++	(&FrameMetadata{SessionStatus: SessionStatusKeepAlive}).WriteTo(b)
++	inW.WriteMultiBuffer(buf.MultiBuffer{b})
++	for range 100 {
++		if !w.IsFull() {
++			return
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++	t.Fatal("not used again")
++}
+diff --git a/common/zsplice/copy_linux.go b/common/zsplice/copy_linux.go
+index 8eef617..1c49bac 100644
+--- a/common/zsplice/copy_linux.go
++++ b/common/zsplice/copy_linux.go
+@@ -24,6 +24,12 @@ const Round = 256 << 10
+ // EOF (it returns nil then) or the first error. count is called after every
+ // round with the bytes moved.
+ func Copy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
++	return CopyLimited(d, src, dst, count, nil)
++}
++
++// CopyLimited asks limit before every round how many bytes that one may move;
++// 0 means as many as usual. limit may wait.
++func CopyLimited(d Dir, src, dst *net.TCPConn, count func(int64), limit func() int) error {
+ 	cnt := func(n int64) {
+ 		if n > 0 {
+ 			addBytes(d, n)
+@@ -31,7 +37,7 @@ func Copy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+ 		}
+ 	}
+ 	if Lean {
+-		return leanCopy(d, src, dst, cnt)
++		return leanCopy(d, src, dst, cnt, limit)
+ 	}
+ 	return classicCopy(d, src, dst, cnt)
+ }
+@@ -103,6 +109,7 @@ type lean struct {
+ 	rs, rd   syscall.RawConn
+ 	p        *pipe
+ 	inPipe   int
++	max      int // most bytes of this round
+ 	res      readResult
+ 	serr     error
+ 	werr     error
+@@ -146,7 +153,7 @@ func (s *lean) read(fd uintptr) bool {
+ 	}
+ 	retried := false
+ 	for {
+-		n, e := unix.Splice(int(fd), nil, s.p.w, nil, Round, spliceFlags)
++		n, e := unix.Splice(int(fd), nil, s.p.w, nil, s.max, spliceFlags)
+ 		switch {
+ 		case e == unix.EINTR:
+ 			continue
+@@ -357,8 +364,8 @@ func (s *lean) stopBatching() {
+ 	}
+ }
+ 
+-func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+-	s := &lean{d: d, src: src, dst: dst}
++func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64), limit func() int) error {
++	s := &lean{d: d, src: src, dst: dst, max: Round}
+ 	var err error
+ 	if s.rs, err = src.SyscallConn(); err != nil {
+ 		return err
+@@ -379,6 +386,11 @@ func leanCopy(d Dir, src, dst *net.TCPConn, count func(int64)) error {
+ 	}()
+ 	for {
+ 		s.res, s.serr, s.waited, s.byWait = gotNothing, nil, false, false
++		if limit != nil {
++			if s.max = limit(); s.max <= 0 || s.max > Round {
++				s.max = Round
++			}
++		}
+ 		if s.batching {
+ 			s.src.SetReadDeadline(time.Now().Add(s.wait))
+ 		}
+diff --git a/common/zsplice/copy_test.go b/common/zsplice/copy_test.go
+new file mode 100644
+index 0000000..85dda30
+--- /dev/null
++++ b/common/zsplice/copy_test.go
+@@ -0,0 +1,77 @@
++package zsplice
++
++import (
++	"bytes"
++	"crypto/rand"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func pair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	a, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := l.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { a.Close(); b.Close() })
++	return a.(*net.TCPConn), b.(*net.TCPConn)
++}
++
++// A fast stream (batched), pauses, single bytes and a fast stream again must
++// arrive complete, in order, and without waiting for more data.
++func TestCopy(t *testing.T) {
++	in, src := pair(t)
++	dst, out := pair(t)
++	big := make([]byte, 64<<20)
++	rand.Read(big)
++	done := make(chan error, 1)
++	var counted int64
++	go func() {
++		err := Copy(Down, src, dst, func(n int64) { counted += n })
++		dst.CloseWrite()
++		done <- err
++	}()
++	got := make([]byte, len(big))
++	send := func(b []byte, limit time.Duration) {
++		t.Helper()
++		go in.Write(b)
++		out.SetReadDeadline(time.Now().Add(limit))
++		if _, err := io.ReadFull(out, got[:len(b)]); err != nil {
++			t.Fatal(len(b), err)
++		}
++		if !bytes.Equal(got[:len(b)], b) {
++			t.Fatal("corrupt")
++		}
++	}
++	total := 0
++	for range 2 {
++		send(big, 20*time.Second)
++		total += len(big)
++		for i := range 20 {
++			send(big[i:i+1+i*50], 200*time.Millisecond)
++			total += 1 + i*50
++			time.Sleep(3 * time.Millisecond)
++		}
++	}
++	in.CloseWrite()
++	if n, _ := io.Copy(io.Discard, out); n != 0 {
++		t.Fatal(n, "extra bytes")
++	}
++	if err := <-done; err != nil {
++		t.Fatal(err)
++	}
++	if counted != int64(total) {
++		t.Fatalf("counted %d of %d", counted, total)
++	}
++	t.Log(Line())
++}
+diff --git a/proxy/freedom/freedom.go b/proxy/freedom/freedom.go
+index 6439e8c..e9e9534 100644
+--- a/proxy/freedom/freedom.go
++++ b/proxy/freedom/freedom.go
+@@ -225,7 +225,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 		// a plain TCP socket: a transparent-proxy inbound may splice the upload straight into it (package uplink)
+ 		var handoff *uplink.Handoff
+ 		if destination.Network == net.Network_TCP && h.config.Fragment == nil && !isTLSConn(conn) {
+-			handoff = uplink.Offer(ctx, conn, timer)
++			handoff = uplink.Offer(ctx, conn, timer, uplink.Pace{})
+ 		}
+ 		err := buf.Copy(input, writer, buf.UpdateActivity(timer))
+ 		if handoff != nil {
+diff --git a/proxy/uplink/uplink.go b/proxy/uplink/uplink.go
+index b69ef21..2225fc0 100644
+--- a/proxy/uplink/uplink.go
++++ b/proxy/uplink/uplink.go
+@@ -45,6 +45,13 @@ var enabled = func() bool {
+ 
+ type key struct{}
+ 
++// Pace lets the outbound follow the upload (Moved, after every round) and hold
++// it back (Allow, before every round; see zsplice.CopyLimited). Both may be nil.
++type Pace struct {
++	Moved func(int64)
++	Allow func() int
++}
++
+ // Handoff is shared by the inbound and the outbound of one connection.
+ type Handoff struct {
+ 	offered atomic.Bool
+@@ -54,6 +61,7 @@ type Handoff struct {
+ 	to        *net.TCPConn      // the outbound's socket
+ 	toCounter stats.Counter
+ 	outTimer  *signal.ActivityTimer
++	pace      Pace
+ 
+ 	drained  chan struct{} // closed by the outbound: what it got through the pipe is on the wire
+ 	outDone  chan struct{} // closed by the outbound when its upload side ends, for whatever reason
+@@ -76,7 +84,7 @@ func NewContext(ctx context.Context) (context.Context, *Handoff) {
+ // rest of the upload may go to conn unchanged. It returns the handoff (nil
+ // when this connection cannot take it); the outbound then goes on copying,
+ // and when the copy ends calls Finish.
+-func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer) *Handoff {
++func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer, pace Pace) *Handoff {
+ 	h, _ := ctx.Value(key{}).(*Handoff)
+ 	if h == nil {
+ 		if !enabled {
+@@ -131,7 +139,7 @@ func Offer(ctx context.Context, conn net.Conn, timer *signal.ActivityTimer) *Han
+ 		zsplice.Declined(zsplice.Up, zsplice.ReasonTransport) // TLS, REALITY, another transport, a dialer proxy, fragments
+ 		return nil
+ 	}
+-	h.to, h.outTimer = to, timer
++	h.to, h.outTimer, h.pace = to, timer, pace
+ 	h.offered.Store(true)
+ 	return h
+ }
+diff --git a/proxy/uplink/uplink_linux.go b/proxy/uplink/uplink_linux.go
+index 7cf16d4..ff35dd2 100644
+--- a/proxy/uplink/uplink_linux.go
++++ b/proxy/uplink/uplink_linux.go
+@@ -62,6 +62,9 @@ func (h *Handoff) Run(ctx context.Context, conn net.Conn, w buf.Writer, timer *s
+ 		if statWriter != nil {
+ 			statWriter.Counter.Add(n) // user stats
+ 		}
++		if h.pace.Moved != nil {
++			h.pace.Moved(n)
++		}
+ 		timer.Update()
+ 		if h.outTimer != nil {
+ 			h.outTimer.Update()
+@@ -69,7 +72,7 @@ func (h *Handoff) Run(ctx context.Context, conn net.Conn, w buf.Writer, timer *s
+ 	}
+ 	errors.LogDebug(ctx, "plain splice: uplink started")
+ 	done := zsplice.Started(zsplice.Up, h.kind)
+-	err := zsplice.Copy(zsplice.Up, from, h.to, count)
++	err := zsplice.CopyLimited(zsplice.Up, from, h.to, count, h.pace.Allow)
+ 	done(err)
+ 	if err != nil {
+ 		return finish(err)
+diff --git a/proxy/vless/outbound/outbound.go b/proxy/vless/outbound/outbound.go
+index 77be4c2..042d722 100644
+--- a/proxy/vless/outbound/outbound.go
++++ b/proxy/vless/outbound/outbound.go
+@@ -44,6 +44,17 @@ type Handler struct {
+ 	serverPicker  protocol.ServerPicker
+ 	policyManager policy.Manager
+ 	cone          bool
++	warm          warmPool
++	pace          pacer
++}
++
++// Expect tells that a new connection is likely to be asked for in a moment.
++func (h *Handler) Expect(dialer internet.Dialer) { h.warm.expect(dialer) }
++
++// Close implements common.Closable.
++func (h *Handler) Close() error {
++	h.warm.close()
++	return nil
+ }
+ 
+ // New creates a new VLess outbound handler.
+@@ -64,6 +75,8 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
+ 		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+ 		cone:          ctx.Value("cone").(bool),
+ 	}
++	handler.pace.init(handler.warm.probe)
++	handler.warm.pace = &handler.pace
+ 
+ 	return handler, nil
+ }
+@@ -85,7 +98,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 			return retry.Stop(err) // the client has gone: dialing again only burns CPU
+ 		}
+ 		var err error
+-		conn, err = dialer.Dial(ctx, rec.Destination())
++		conn, err = h.warm.dial(ctx, dialer, rec.Destination())
+ 		if err != nil {
+ 			if ctx.Err() != nil {
+ 				return retry.Stop(err)
+@@ -247,7 +260,13 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 			// and a transparent-proxy inbound may splice it straight into conn (package uplink)
+ 			var handoff *uplink.Handoff
+ 			if requestAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
+-				handoff = uplink.Offer(ctx, conn, timer)
++				flow := h.pace.flow(conn, true)
++				defer flow.close()
++				var pace uplink.Pace
++				if flow != nil {
++					pace = uplink.Pace{Moved: flow.add, Allow: flow.allow}
++				}
++				handoff = uplink.Offer(ctx, conn, timer, pace)
+ 			}
+ 			// from clientReader.ReadMultiBuffer to serverWriter.WriteMultiBuffer
+ 			err = buf.Copy(clientReader, serverWriter, buf.UpdateActivity(timer))
+@@ -276,6 +295,8 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 
+ 		if requestAddons.Flow == "" && responseAddons.Flow == "" && request.Command == protocol.RequestCommandTCP {
+ 			if s := newDownlinkSplice(ctx, conn); s != nil {
++				s.flow = h.pace.flow(conn, false)
++				defer s.flow.close()
+ 				if err := s.run(ctx, clientWriter, timer); err != nil {
+ 					return errors.New("failed to transfer response payload").Base(err).AtInfo()
+ 				}
+diff --git a/proxy/vless/outbound/pace.go b/proxy/vless/outbound/pace.go
+new file mode 100644
+index 0000000..27fed6f
+--- /dev/null
++++ b/proxy/vless/outbound/pace.go
+@@ -0,0 +1,452 @@
++package outbound
++
++import (
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/xtls/xray-core/common/platform"
++)
++
++// A download fills the queue in front of the slowest link (the cell) for as
++// long as the receive windows allow, and everything else then waits in that
++// queue: the ping goes from 50 ms to 500. What the link needs to run at full
++// speed is only its rate times the round trip. pacer measures both, for all
++// the connections of this outbound together (they share the link), and keeps
++// the windows of the big ones at that plus a small reserve. Small connections
++// are never touched, and nothing runs without traffic.
++//
++// Uploads work the same way, with what has been sent and not acknowledged:
++// the copy waits a moment when that is enough (allow). The size of the send
++// buffer would not do, splice goes well beyond it.
++//
++//   - The rate is the best of the last ticks, so a dip does not shrink the
++//     windows, and the reserve lets the rate grow by about half each tick.
++//   - The round trip comes from the handshakes: of ordinary connections and,
++//     during a download, of a spare one now and then, which the next request
++//     uses. An upload reads it from its own socket.
++//   - If the round trip stays long although the windows are small, the delay is
++//     not ours (another cell, another user): it is added to the base, so the
++//     windows cannot shrink and shrink. A short drain now and then checks.
++//
++// XRAY_LOWPING=off turns it off, XRAY_LOWPING_MS sets the reserve.
++var (
++	paceOn = func() bool {
++		switch platform.NewEnvFlag("xray.lowping").GetValue(func() string { return "" }) {
++		case "0", "off", "no", "false", "disable", "disabled":
++			return false
++		}
++		return true
++	}()
++	paceReserve = time.Duration(warmEnv("xray.lowping.ms", 0, 5, 1000)) * time.Millisecond
++)
++
++const (
++	paceAfter    = 256 << 10 // bytes before a connection is looked at
++	paceMinRate  = 128 << 10 // bytes/s: a slower link is left alone
++	paceBulk     = 16 << 10  // bytes/s: a connection that counts as one of the big ones
++	paceTicks    = 16        // the rate is the best of so many
++	paceMinWin   = 32 << 10
++	paceMaxWin   = 4 << 20
++	paceProbe    = 1200 * time.Millisecond // no handshake for so long: make one
++	paceBlind    = 5 * time.Second         // no handshake for so long: no limits
++	paceDrain    = 2 * time.Minute         // between checks of the base
++	paceDrainMin = 8 * time.Second         // the first one after somebody else's delay was found
++)
++
++type pacer struct {
++	mu    sync.Mutex
++	base  time.Duration // the round trip of an empty link, 0: not known
++	rtt   time.Duration // the latest one
++	rttAt time.Time
++	probe func()
++	down  paceSide
++	up    paceSide
++}
++
++// paceClock does not move when somebody sets the time of the device.
++func paceClock(now time.Time) int64 { return int64(now.Sub(paceStart)) }
++
++var paceStart = time.Now()
++
++type paceSide struct {
++	p     *pacer
++	isUp  bool
++	next  atomic.Int64 // the next tick, on the clock of paceClock
++	last  time.Time
++	flows map[*paceFlow]struct{}
++	ring  [paceTicks]int64 // rate of the last ticks
++	pos   int
++
++	win     int64         // what the windows add up to, 0: not limited yet
++	since   time.Time     // limited since
++	extra   time.Duration // delay on top of the base that is not ours
++	refRate int64         // the average when the trip was last as it should be
++	refAt   time.Time
++	drainAt time.Time // the next drain
++	settled time.Time // the queue is gone from here to drainTo
++	drainTo time.Time
++	drainEv time.Duration
++	probed  time.Time     // the last probe for a drain
++	seen    time.Duration // the shortest trip of the present drain
++	judge   bool          // the sample of the last drain is still to be looked at
++}
++
++// paceFlow is one direction of one connection. add is called by the goroutine
++// that copies.
++type paceFlow struct {
++	s      *paceSide
++	conn   *net.TCPConn
++	total  int64
++	n      atomic.Int64
++	in     bool
++	rate   int64
++	set    int64
++	win    atomic.Int64 // set, for allow
++	speed  atomic.Int64 // rate, for allow
++	closed bool
++	unack  int64 // sent and not acknowledged at the last tick
++}
++
++func (p *pacer) init(probe func()) {
++	p.probe = probe
++	p.down.p, p.up.p, p.up.isUp = p, p, true
++}
++
++func (p *pacer) flow(conn net.Conn, up bool) *paceFlow {
++	if !paceOn {
++		return nil
++	}
++	tcp, _ := rawTCP(conn)
++	if tcp == nil {
++		return nil
++	}
++	p.mu.Lock()
++	if p.base == 0 { // before this one can make a queue
++		if rtt := tcpRTT(tcp); rtt > 0 {
++			p.sampleLocked(rtt, time.Now(), time.Now())
++		}
++	}
++	p.mu.Unlock()
++	s := &p.down
++	if up {
++		s = &p.up
++	}
++	return &paceFlow{s: s, conn: tcp}
++}
++
++func (f *paceFlow) add(n int64) {
++	if f == nil || n <= 0 {
++		return
++	}
++	f.n.Add(n)
++	if !f.in {
++		if f.total += n; f.total < paceAfter {
++			return
++		}
++		f.in = true
++		f.s.join(f)
++	}
++	if now := time.Now(); paceClock(now) >= f.s.next.Load() {
++		f.s.tick(now)
++	}
++}
++
++func (f *paceFlow) close() {
++	if f == nil {
++		return
++	}
++	f.s.p.mu.Lock()
++	defer f.s.p.mu.Unlock()
++	f.closed = true // an upload may still be copying and must not join now
++	delete(f.s.flows, f)
++}
++
++func (s *paceSide) join(f *paceFlow) {
++	s.p.mu.Lock()
++	defer s.p.mu.Unlock()
++	if f.closed {
++		return
++	}
++	if s.flows == nil {
++		s.flows = make(map[*paceFlow]struct{})
++	}
++	f.n.Store(0)
++	if s.isUp {
++		f.unack = unacked(f.conn)
++	}
++	s.flows[f] = struct{}{}
++}
++
++// allow is called before each round of an upload. It waits while enough is
++// under way and returns how much may follow, 0 for no limit.
++func (f *paceFlow) allow() int {
++	win := f.win.Load()
++	if win == 0 {
++		return 0
++	}
++	for range 20 {
++		room := win - unacked(f.conn)
++		if room >= min(win/8, 16<<10) {
++			return int(room)
++		}
++		wait := time.Duration((win/8 - room) * int64(time.Second) / max(f.speed.Load(), paceBulk))
++		time.Sleep(min(max(wait, 2*time.Millisecond), 50*time.Millisecond))
++		win = f.win.Load()
++	}
++	return 16 << 10 // the link has stopped: leave it to TCP
++}
++
++// sample is told the round trip of every handshake, and when that began.
++func (p *pacer) sample(rtt time.Duration, start, now time.Time) {
++	if rtt <= 0 {
++		return
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.sampleLocked(rtt, start, now)
++}
++
++func (p *pacer) sampleLocked(rtt time.Duration, start, now time.Time) {
++	p.rtt, p.rttAt = rtt, now
++	for _, s := range []*paceSide{&p.down, &p.up} {
++		if s.judge && !start.Before(s.settled) && (s.seen == 0 || rtt < s.seen) {
++			s.seen = rtt
++		}
++	}
++	if p.base == 0 || rtt < p.base {
++		p.base = rtt
++	}
++}
++
++func (p *pacer) reserve() time.Duration {
++	if paceReserve > 0 {
++		return paceReserve
++	}
++	return min(max(p.base/2, 30*time.Millisecond), 80*time.Millisecond)
++}
++
++func (s *paceSide) tick(now time.Time) {
++	p := s.p
++	p.mu.Lock()
++	every := min(max(p.base, 100*time.Millisecond), 250*time.Millisecond)
++	if paceClock(now) < s.next.Load() {
++		p.mu.Unlock()
++		return
++	}
++	s.next.Store(paceClock(now.Add(every)))
++	el := now.Sub(s.last)
++	s.last = now
++	var total, bulk int64
++	var best *paceFlow
++	for f := range s.flows {
++		n := f.n.Swap(0)
++		if s.isUp { // what has arrived, not what the socket has taken
++			q := unacked(f.conn)
++			n, f.unack = max(n-(q-f.unack), 0), q
++		}
++		r := n * int64(time.Second) / int64(max(el, time.Millisecond))
++		f.rate = (f.rate + r) / 2
++		f.speed.Store(f.rate)
++		total += r
++		if f.rate >= paceBulk {
++			bulk++
++			if best == nil || f.rate > best.rate {
++				best = f
++			}
++		}
++	}
++	if el > max(3*every, time.Second) { // after a pause: that was no measurement
++		if el > 30*time.Second {
++			s.ring = [paceTicks]int64{}
++			s.releaseLocked()
++		}
++		p.mu.Unlock()
++		return
++	}
++	if s.isUp && best != nil {
++		if rtt := tcpRTT(best.conn); rtt > 0 {
++			p.sampleLocked(rtt, now, now)
++		}
++	}
++	draining := s.draining(now)
++	if !draining {
++		s.ring[s.pos] = total
++		s.pos = (s.pos + 1) % paceTicks
++	}
++	var rate, sum, num int64
++	for _, r := range s.ring {
++		if r > 0 {
++			rate = max(rate, r)
++			sum += r
++			num++
++		}
++	}
++	probe := p.probe
++	if s.isUp || rate < paceMinRate || (now.Sub(p.rttAt) < paceProbe && !s.judge) {
++		probe = nil
++	}
++	if s.judge {
++		switch {
++		case s.isUp:
++		case now.Before(s.settled) || s.seen > 0 || now.Sub(s.probed) < 500*time.Millisecond:
++			probe = nil // not yet, already answered, or under way
++		default:
++			s.probed = now
++		}
++	}
++	// Without handshakes to learn from (XRAY_PREWARM=0, a pool that has given
++	// up) nobody would notice that the way has become longer.
++	blind := now.Sub(p.rttAt) > paceBlind
++	if s.win > 0 && (rate < paceMinRate || blind) {
++		s.releaseLocked()
++	}
++	if p.base > 0 && rate >= paceMinRate && bulk > 0 && !blind {
++		s.checkLocked(now, sum/num)
++		draining = s.draining(now)
++		base, reserve := p.base+s.extra, p.reserve()
++		other := &p.up
++		if s.isUp {
++			other = &p.down
++		}
++		if other.win > 0 && now.Sub(other.last) < time.Second {
++			// Traffic the other way: the acknowledgements wait in its queue.
++			base += reserve
++		}
++		// About a fifth of a receive window goes to the kernel's overhead, so
++		// on a long way the reserve alone would leave no room to speed up.
++		win := rate * int64(max(base+reserve, base*3/2)) / int64(time.Second)
++		if p.rtt < base+reserve/3 && now.Sub(p.rttAt) < 3*time.Second {
++			// there is no queue: starting, or held back by losses
++			if s.isUp {
++				win *= 2
++			} else { // sampled too seldom for more
++				win = max(win, 128<<10)
++			}
++		}
++		if s.win == 0 {
++			s.since = now
++		}
++		s.win = win
++		if draining {
++			win = rate * int64(base) / int64(time.Second) / 2
++		}
++		s.applyLocked(win, bulk, draining)
++	}
++	p.mu.Unlock()
++	if probe != nil {
++		probe()
++	}
++}
++
++func (s *paceSide) draining(now time.Time) bool {
++	return now.Before(s.drainTo) && (s.isUp || s.seen == 0)
++}
++
++// checkLocked finds out whether the base is still right. A long trip at a low
++// rate is either a slower link with our queue in front of it or a longer way,
++// and the two look the same until the queue is gone. So the windows go down
++// for a moment (a drain), and the trip after that is the answer.
++func (s *paceSide) checkLocked(now time.Time, avg int64) {
++	p := s.p
++	if s.win == 0 {
++		return
++	}
++	if s.drainAt.IsZero() {
++		s.drainEv = paceDrainMin
++		s.drainAt = now.Add(paceDrain)
++	}
++	if s.draining(now) {
++		return
++	}
++	if s.judge {
++		s.judge = false
++		if s.seen == 0 {
++			// no answer in time: not again at once, a drain costs speed
++			s.drainEv = min(2*s.drainEv, paceDrain)
++			s.drainAt, s.refRate = now.Add(s.drainEv), 0
++			return
++		}
++		over, was := s.seen-p.base, s.extra
++		if over <= p.reserve() {
++			s.extra = 0
++		} else {
++			s.extra = over
++		}
++		if d := s.extra - was; d > p.reserve()/2 || d < -p.reserve()/2 {
++			s.drainEv = 2 * paceDrainMin
++			if d > 0 { // the rate has suffered from it
++				i := (s.pos + paceTicks - 1) % paceTicks // the slot at pos is overwritten next
++				s.ring[i] = max(s.ring[i], s.refRate)
++			}
++		} else {
++			s.drainEv = min(2*s.drainEv, paceDrain)
++		}
++		s.refRate = 0
++		s.drainAt = now.Add(paceDrain)
++		if s.extra > 0 {
++			s.drainAt = now.Add(s.drainEv)
++		}
++		return
++	}
++	switch {
++	case p.rtt <= p.base+s.extra+p.reserve()*5/4:
++		s.refRate = max(avg, s.refRate*99/100)
++		s.refAt = now
++	case avg < s.refRate*95/100 && now.Sub(s.refAt) > 2*time.Second && now.Sub(s.drainTo) > s.drainEv:
++		s.drainAt = now
++	}
++	if !now.Before(s.drainAt) {
++		s.settled = now.Add(min(p.rtt+50*time.Millisecond, 700*time.Millisecond))
++		if s.isUp {
++			s.drainTo = s.settled.Add(p.base + s.extra + 250*time.Millisecond)
++		} else { // time for a dial (up to four trips), but it ends with the answer
++			s.drainTo = s.settled.Add(4*min(p.rtt, 400*time.Millisecond) + 300*time.Millisecond)
++		}
++		s.judge, s.seen = true, 0
++	}
++}
++
++// releaseLocked takes the limits away.
++func (s *paceSide) releaseLocked() {
++	s.win = 0
++	for f := range s.flows {
++		if f.set > 0 {
++			f.set = 0
++			f.win.Store(0)
++			if !s.isUp {
++				setWindow(f.conn, paceMaxWin)
++			}
++		}
++	}
++}
++
++// applyLocked shares win among the big connections: most of it by what they
++// carry, some of it evenly so that a new one can grow.
++func (s *paceSide) applyLocked(win, bulk int64, draining bool) {
++	var all int64
++	for f := range s.flows {
++		if f.rate >= paceBulk {
++			all += f.rate
++		}
++	}
++	for f := range s.flows {
++		if f.rate < paceBulk {
++			continue
++		}
++		w := win*4/5*f.rate/all + win/5/bulk
++		w = min(max(w, paceMinWin), paceMaxWin)
++		if f.set > 0 && !draining {
++			w = max(w, f.set*3/4) // smaller step by step
++			if d := w - f.set; d < f.set/8 && d > -f.set/8 {
++				continue
++			}
++		}
++		f.set = w
++		f.win.Store(w)
++		if !s.isUp { // the kernel doubles the number for its own overhead
++			setWindow(f.conn, int(w))
++		}
++	}
++}
+diff --git a/proxy/vless/outbound/pace_test.go b/proxy/vless/outbound/pace_test.go
+new file mode 100644
+index 0000000..52cf72c
+--- /dev/null
++++ b/proxy/vless/outbound/pace_test.go
+@@ -0,0 +1,228 @@
++//go:build linux
++
++package outbound
++
++import (
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++)
++
++func pacePair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	t.Helper()
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	a, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := l.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { a.Close(); b.Close() })
++	return a.(*net.TCPConn), b.(*net.TCPConn)
++}
++
++// sim drives the download side with a clock of its own: a link of rate bytes/s
++// and a way of rtt, one or more flows.
++type sim struct {
++	p   *pacer
++	fs  []*paceFlow
++	now time.Time
++}
++
++func newSim(t *testing.T, flows int) *sim {
++	s := &sim{p: &pacer{}, now: time.Now()}
++	s.p.init(nil)
++	for range flows {
++		a, _ := pacePair(t)
++		f := &paceFlow{s: &s.p.down, conn: a}
++		s.p.down.join(f)
++		s.fs = append(s.fs, f)
++	}
++	return s
++}
++
++// run lets d pass; the trip and the rate follow from the windows.
++func (s *sim) run(d time.Duration, rate int64, rtt time.Duration) (trip time.Duration, got int64) {
++	step := max(s.p.base, 100*time.Millisecond) + time.Millisecond
++	for end := s.now.Add(d); s.now.Before(end); {
++		s.now = s.now.Add(step)
++		win := s.p.down.win
++		if s.p.down.draining(s.now) {
++			win = win * int64(s.p.base+s.p.down.extra) / int64(s.p.base+s.p.down.extra+s.p.reserve()) / 2
++		}
++		if win == 0 {
++			win = rate // no limit: a second of queue
++		}
++		got = min(rate, win*int64(time.Second)/int64(rtt))
++		trip = max(rtt, time.Duration(win*int64(time.Second)/rate))
++		for _, f := range s.fs {
++			f.n.Store(got * int64(step) / int64(time.Second) / int64(len(s.fs)))
++		}
++		s.p.sample(trip, s.now, s.now)
++		s.p.down.tick(s.now)
++	}
++	return
++}
++
++func TestPaceQueue(t *testing.T) {
++	s := newSim(t, 2)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	trip, got := s.run(10*time.Second, 5<<20, 50*time.Millisecond)
++	if trip > 100*time.Millisecond || got != 5<<20 {
++		t.Fatal(trip, got)
++	}
++	// the link gets faster
++	if _, got = s.run(5*time.Second, 20<<20, 50*time.Millisecond); got != 20<<20 {
++		t.Fatal("stays slow", got)
++	}
++}
++
++// The way becomes longer than what the base allows for: full speed must return.
++func TestPaceLongerWay(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	s.run(20*time.Second, 5<<20, 50*time.Millisecond)
++	for _, rtt := range []time.Duration{110, 250, 60} {
++		_, got := s.run(40*time.Second, 5<<20, rtt*time.Millisecond)
++		if got < 5<<20*95/100 {
++			t.Errorf("rtt %d: %d of %d", rtt, got, 5<<20)
++		}
++	}
++	if s.p.down.extra > 60*time.Millisecond {
++		t.Error("extra kept", s.p.down.extra)
++	}
++}
++
++func TestPaceRelease(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	f := s.fs[0]
++	if f.win.Load() == 0 {
++		t.Fatal("no limit")
++	}
++	s.run(10*time.Second, 50<<10, 50*time.Millisecond) // a trickle
++	if f.win.Load() != 0 || s.p.down.win != 0 {
++		t.Fatal("limit kept")
++	}
++	f.close()
++	s.p.down.join(f) // late
++	if len(s.p.down.flows) != 0 {
++		t.Fatal("left behind")
++	}
++	var none *paceFlow
++	none.add(1)
++	none.close()
++}
++
++// An upload into a socket nobody reads must not be held for ever, and closing
++// ends the wait.
++func TestPaceAllow(t *testing.T) {
++	a, _ := pacePair(t)
++	p := &pacer{}
++	p.init(nil)
++	f := &paceFlow{s: &p.up, conn: a}
++	if f.allow() != 0 {
++		t.Fatal("limited without a window")
++	}
++	a.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
++	a.Write(make([]byte, 32<<20))
++	f.win.Store(64 << 10)
++	start := time.Now()
++	if n := f.allow(); n <= 0 || time.Since(start) > 2*time.Second {
++		t.Fatal(n, time.Since(start))
++	}
++	a.Close()
++	start = time.Now()
++	f.allow()
++	if time.Since(start) > 100*time.Millisecond {
++		t.Fatal("waits on a closed connection")
++	}
++}
++
++func TestPaceConcurrent(t *testing.T) {
++	p := &pacer{}
++	p.init(func() {})
++	var wg sync.WaitGroup
++	for i := range 12 {
++		a, b := pacePair(t)
++		go io.Copy(io.Discard, b)
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			f := p.flow(a, i%2 == 0)
++			go func() { time.Sleep(time.Duration(200+20*i) * time.Millisecond); f.close() }()
++			for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
++				f.allow()
++				n, err := a.Write(make([]byte, 32<<10))
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				f.add(int64(n))
++				p.sample(time.Millisecond, time.Now(), time.Now())
++			}
++		}()
++	}
++	wg.Wait()
++	if len(p.up.flows)+len(p.down.flows) != 0 {
++		t.Fatal("flows left")
++	}
++}
++
++// Nobody measures the trip any more: the limits must go.
++func TestPaceBlind(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	f := s.fs[0]
++	if f.win.Load() == 0 {
++		t.Fatal("no limit")
++	}
++	for range 60 {
++		s.now = s.now.Add(101 * time.Millisecond)
++		f.n.Store(200 << 10)
++		s.p.down.tick(s.now)
++	}
++	if f.win.Load() != 0 || s.p.down.win != 0 {
++		t.Fatal("limit kept")
++	}
++}
++
++// A drain that gets no answer must not follow another at once.
++func TestPaceNoAnswer(t *testing.T) {
++	s := newSim(t, 1)
++	s.p.sample(50*time.Millisecond, s.now, s.now)
++	s.run(5*time.Second, 5<<20, 50*time.Millisecond)
++	d := &s.p.down
++	d.drainAt = s.now
++	drained := 0
++	for range 200 { // 20 s with samples of dials that began too early
++		s.now = s.now.Add(101 * time.Millisecond)
++		s.fs[0].n.Store(500 << 10)
++		s.p.sample(90*time.Millisecond, s.now.Add(-time.Minute), s.now)
++		d.tick(s.now)
++		if d.draining(s.now) {
++			drained++
++		}
++	}
++	if drained == 0 || drained > 30 {
++		t.Fatal(drained, "of 200 ticks drained")
++	}
++}
++
++// The time of day going back must not stop the ticks.
++func TestPaceClock(t *testing.T) {
++	now := time.Now()
++	if a, b := paceClock(now), paceClock(now.Add(time.Second)); b-a != int64(time.Second) || a < 0 || a > int64(time.Hour) {
++		t.Fatal(a, b)
++	}
++}
+diff --git a/proxy/vless/outbound/splice_linux.go b/proxy/vless/outbound/splice_linux.go
+index 3f04837..c4c4492 100644
+--- a/proxy/vless/outbound/splice_linux.go
++++ b/proxy/vless/outbound/splice_linux.go
+@@ -17,6 +17,7 @@ package outbound
+ 
+ import (
+ 	"context"
++	"io"
+ 
+ 	"github.com/xtls/xray-core/app/dispatcher"
+ 	"github.com/xtls/xray-core/common/buf"
+@@ -53,6 +54,9 @@ type downlinkSplice struct {
+ 	srcCounter stats.Counter
+ 	dstCounter stats.Counter
+ 	inTimer    *signal.ActivityTimer
++	direct     net.Conn // set when the bytes cannot be spliced: read here, write to out
++	out        net.Conn
++	flow       *paceFlow
+ }
+ 
+ // newDownlinkSplice returns nil unless every byte the server sends from now
+@@ -94,7 +98,16 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+ 	}
+ 	if s.src, ok = c.(*net.TCPConn); !ok {
+ 		zsplice.Declined(zsplice.Down, zsplice.ReasonTransport) // TLS, REALITY, another transport or a dialer proxy
+-		return nil
++		if sc, isCounter := inbound.Conn.(*stat.CounterConnection); isCounter {
++			_, ok = sc.Connection.(*net.TCPConn)
++		} else {
++			_, ok = inbound.Conn.(*net.TCPConn)
++		}
++		if !ok || !directEnabled {
++			return nil
++		}
++		s.direct, s.out = conn, inbound.Conn
++		return s
+ 	}
+ 	c = inbound.Conn
+ 	if sc, isCounter := c.(*stat.CounterConnection); isCounter {
+@@ -128,10 +141,14 @@ func newDownlinkSplice(ctx context.Context, conn net.Conn) *downlinkSplice {
+ // server has finished sending, or the first error.
+ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *signal.ActivityTimer) (err error) {
+ 	statWriter, _ := writer.(*dispatcher.SizeStatWriter)
++	if s.direct != nil {
++		return s.runDirect(statWriter, timer)
++	}
+ 	count := func(n int64) {
+ 		if n <= 0 {
+ 			return
+ 		}
++		s.flow.add(n)
+ 		if s.srcCounter != nil {
+ 			s.srcCounter.Add(n) // outbound stats
+ 		}
+@@ -172,3 +189,55 @@ func (s *downlinkSplice) run(ctx context.Context, writer buf.Writer, timer *sign
+ 	// once the data stops).
+ 	return zsplice.Copy(zsplice.Down, s.src, s.dst, count)
+ }
++
++// XRAY_DIRECT_COPY=off goes back to the copy through the pipe.
++var directEnabled = func() bool {
++	switch platform.NewEnvFlag("xray.direct.copy").GetValue(func() string { return "" }) {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return false
++	}
++	return true
++}()
++
++const directBig = 32 * 1024
++
++// runDirect is the downlink for transports that the kernel cannot splice (TLS,
++// WebSocket): one goroutine reads and writes, instead of one reading 8 KB
++// pieces into a pipe and another one writing each of them out. Only a
++// connection that fills a small buffer gets a big one, and it gives that back
++// as soon as the data comes in small pieces again.
++func (s *downlinkSplice) runDirect(statWriter *dispatcher.SizeStatWriter, timer *signal.ActivityTimer) error {
++	b := buf.New()
++	defer func() { b.Release() }()
++	for {
++		b.Clear()
++		n, rerr := b.ReadFrom(s.direct)
++		if n > 0 {
++			if _, err := s.out.Write(b.Bytes()); err != nil {
++				return err
++			}
++			if statWriter != nil {
++				statWriter.Counter.Add(n)
++			}
++			s.flow.add(n)
++			timer.Update()
++			if s.inTimer != nil {
++				s.inTimer.Update()
++			}
++		}
++		if rerr != nil {
++			if errors.Cause(rerr) == io.EOF {
++				return nil
++			}
++			return rerr
++		}
++		switch big := b.Cap() >= directBig; {
++		case !big && n == buf.Size:
++			b.Release()
++			b = buf.NewWithSize(directBig)
++		case big && n < buf.Size:
++			b.Release()
++			b = buf.New()
++		}
++	}
++}
+diff --git a/proxy/vless/outbound/splice_other.go b/proxy/vless/outbound/splice_other.go
+index 2496d5e..b1ff20e 100644
+--- a/proxy/vless/outbound/splice_other.go
++++ b/proxy/vless/outbound/splice_other.go
+@@ -11,7 +11,7 @@ import (
+ )
+ 
+ // The zero-copy downlink (splice_linux.go) needs splice(2).
+-type downlinkSplice struct{}
++type downlinkSplice struct{ flow *paceFlow }
+ 
+ func newDownlinkSplice(context.Context, net.Conn) *downlinkSplice { return nil }
+ 
+diff --git a/proxy/vless/outbound/warm.go b/proxy/vless/outbound/warm.go
+new file mode 100644
+index 0000000..426d313
+--- /dev/null
++++ b/proxy/vless/outbound/warm.go
+@@ -0,0 +1,498 @@
++package outbound
++
++import (
++	"context"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/platform"
++	"github.com/xtls/xray-core/common/session"
++	httpheader "github.com/xtls/xray-core/transport/internet/headers/http"
++	"github.com/xtls/xray-core/transport/internet/httpupgrade"
++
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++// A web page opens many connections in a burst, and each of them would first
++// wait for its own TCP (and TLS, and 101) round trips to the server. warmPool
++// dials a few ahead while a burst is going on, so the next connection starts
++// with its request at once.
++//
++//   - Nothing runs while the router is quiet: spares are only opened by a dial,
++//     never replaced when they expire, and a pattern of lonely connections
++//     (keep-alive pings of a phone) stops them too.
++//   - A server drops a connection that sends no VLESS header for 4 s (Xray's
++//     default), so a spare is used within ttl of the START of its dial. If the
++//     server turns out to be less patient, ttl shrinks.
++//   - A dial that takes much longer than usual (a lost SYN waits 1 s) is raced by
++//     a second one. The loser stays in the pool.
++//
++// XRAY_PREWARM=<most spares> (0 = off), XRAY_PREWARM_TTL_MS, XRAY_HEDGE_MS
++// (0 = off).
++var (
++	warmMax  = warmEnv("xray.prewarm", 4, 0, 16)
++	warmTTL  = time.Duration(warmEnv("xray.prewarm.ttl.ms", 2500, 200, 60000)) * time.Millisecond
++	hedgeMax = time.Duration(warmEnv("xray.hedge.ms", 900, 0, 10000)) * time.Millisecond
++)
++
++// warmEnv reads a number; outside [lo, hi] or not a number means def.
++func warmEnv(name string, def, lo, hi int) int {
++	n, err := strconv.Atoi(platform.NewEnvFlag(name).GetValue(func() string { return "" }))
++	if err != nil || n < lo || n > hi {
++		return def
++	}
++	return n
++}
++
++const (
++	warmBurstGap  = 3 * time.Second // a pause this long ends a burst
++	warmWindow    = time.Second     // spares follow the dials of the last second
++	warmLonely    = 2               // this many wasted bursts in a row: wait for a second dial
++	warmMinTTL    = 500 * time.Millisecond
++	warmStrikes   = 5
++	warmBig       = 6 // requests that make a burst a page
++	warmSealed    = 1 // most spares with TLS or REALITY: a wasted handshake costs real CPU time
++	warmDialLimit = 16 * time.Second
++	hedgeMin      = 250 * time.Millisecond
++)
++
++// warmConn is one dial, finished or not. conn, err and took are set before done
++// is closed.
++type warmConn struct {
++	start time.Time
++	took  time.Duration
++	done  chan struct{}
++	conn  stat.Connection
++	tcp   *net.TCPConn // to look at its state; nil: cannot be kept
++	err   error
++}
++
++func (c *warmConn) ready() bool {
++	select {
++	case <-c.done:
++		return true
++	default:
++		return false
++	}
++}
++
++func (c *warmConn) discard() {
++	go func() {
++		<-c.done
++		if c.err == nil {
++			c.conn.Close()
++		}
++	}()
++}
++
++type warmPool struct {
++	mu       sync.Mutex
++	idle     []*warmConn // oldest first
++	dest     net.Destination
++	ttl      time.Duration // 0: not set yet
++	usual    time.Duration // smoothed dial time
++	big      bool          // the last burst was a page: start the next one with more
++	failing  bool          // the last dial failed: no extra ones until one works
++	hintAt   time.Time     // last expect, zero once a request followed
++	hints    int           // expects in a row that no request followed
++	tag      string        // of the outbound
++	last     time.Time     // last request
++	win      time.Time     // start of the current window
++	cur      int           // requests in it
++	prev     int           // requests in the one before
++	burst    int           // requests in this burst
++	hits     int           // spares used in this burst
++	lonely   int
++	strikes  int  // spares lost although ttl is as short as it gets
++	sealed   bool // TLS or REALITY
++	disabled bool
++	timer    *time.Timer
++	dialer   internet.Dialer // of the last request, for probe
++	pace     *pacer
++}
++
++// dial returns a connection to dest that nobody has written to.
++func (p *warmPool) dial(ctx context.Context, dialer internet.Dialer, dest net.Destination) (stat.Connection, error) {
++	outbounds := session.OutboundsFromContext(ctx)
++	if warmMax == 0 || len(outbounds) != 1 || dest.Network != net.Network_TCP {
++		return dialer.Dial(ctx, dest)
++	}
++	ob := outbounds[0]
++
++	p.mu.Lock()
++	if p.disabled {
++		p.mu.Unlock()
++		return dialer.Dial(ctx, dest)
++	}
++	if p.ttl == 0 {
++		p.ttl, p.dest = warmTTL, dest
++	}
++	if p.dest != dest { // several servers: keep it simple
++		p.disableLocked()
++		p.mu.Unlock()
++		return dialer.Dial(ctx, dest)
++	}
++	now := time.Now()
++	if now.Sub(p.hintAt) < p.ttl {
++		p.hints = 0
++	}
++	p.hintAt, p.tag, p.dialer = time.Time{}, ob.Tag, dialer
++	p.noteLocked(now)
++	c, spare := p.takeLocked(now), true
++	if c == nil {
++		c, spare = p.startLocked(ctx, dialer, ob, now), false
++	} else {
++		p.hits++
++		p.lonely = 0
++	}
++	for n := p.wantLocked() - len(p.idle); n > 0; n-- {
++		p.idle = append(p.idle, p.startLocked(ctx, dialer, ob, now))
++	}
++	p.armLocked()
++	hedge := p.hedgeLocked()
++	p.mu.Unlock()
++
++	c, err := p.wait(ctx, dialer, ob, c, spare, hedge)
++	if err != nil {
++		return nil, err
++	}
++	ob.Conn = c.conn
++	return c.conn, nil
++}
++
++// wait returns c once it is connected, or a second dial if that one is faster.
++func (p *warmPool) wait(ctx context.Context, dialer internet.Dialer, ob *session.Outbound, c *warmConn, spare bool, hedge time.Duration) (*warmConn, error) {
++	if c.ready() && c.err == nil {
++		return c, nil
++	}
++	var fire <-chan time.Time
++	if hedge > 0 {
++		t := time.NewTimer(time.Until(c.start.Add(hedge)))
++		defer t.Stop()
++		fire = t.C
++	}
++	again := func() *warmConn {
++		p.mu.Lock()
++		defer p.mu.Unlock()
++		return p.startLocked(ctx, dialer, ob, time.Now())
++	}
++	var other *warmConn
++	otherDone := func() chan struct{} {
++		if other == nil {
++			return nil
++		}
++		return other.done
++	}
++	for {
++		select {
++		case <-c.done:
++		case <-otherDone():
++			c, other = other, c
++		case <-fire:
++			fire = nil
++			other = again()
++			continue
++		case <-ctx.Done():
++			p.keep(c)
++			p.keep(other)
++			return nil, ctx.Err()
++		}
++		if c.err == nil {
++			p.keep(other)
++			return c, nil
++		}
++		switch {
++		case other != nil:
++			c, other = other, nil
++		case spare: // it failed before this request came: that says nothing about now
++			c, spare = again(), false
++		default:
++			return nil, c.err
++		}
++	}
++}
++
++// expect opens one spare ahead of a request that is likely to follow (a DNS
++// lookup has just been sent): it is ready about when the answer is. Lookups
++// that are not followed by requests stop it, until one is again.
++func (p *warmPool) expect(dialer internet.Dialer) {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if warmMax == 0 || p.disabled || p.failing || p.ttl == 0 {
++		return
++	}
++	now := time.Now()
++	if !p.hintAt.IsZero() {
++		if now.Sub(p.hintAt) < p.ttl {
++			return // still waiting for the request after the last one
++		}
++		p.hints++
++	}
++	p.hintAt = now
++	p.sweepLocked(now)
++	if p.disabled || p.hints >= warmLonely || len(p.idle) > 0 {
++		return
++	}
++	ob := &session.Outbound{Target: p.dest, Tag: p.tag, Name: "vless"}
++	p.idle = append(p.idle, p.startLocked(context.Background(), dialer, ob, now))
++	p.armLocked()
++}
++
++// probe opens a connection to learn the round trip from, and leaves it to the
++// next request.
++func (p *warmPool) probe() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if warmMax == 0 || p.disabled || p.failing || p.ttl == 0 || p.dialer == nil {
++		return
++	}
++	now := time.Now()
++	p.sweepLocked(now)
++	for _, c := range p.idle {
++		if !c.ready() {
++			return
++		}
++	}
++	if p.disabled {
++		return
++	}
++	ob := &session.Outbound{Target: p.dest, Tag: p.tag, Name: "vless"}
++	c := p.startLocked(context.Background(), p.dialer, ob, now)
++	if len(p.idle) > 0 {
++		c.discard()
++		return
++	}
++	p.idle = append(p.idle, c)
++	p.armLocked()
++}
++
++// noteLocked keeps the request rate up to date.
++func (p *warmPool) noteLocked(now time.Time) {
++	if now.Sub(p.last) > warmBurstGap {
++		if p.burst == 1 && p.hits == 0 {
++			p.lonely++
++		} else if p.burst > 1 {
++			p.lonely = 0
++		}
++		if p.burst > 0 {
++			p.big = p.burst >= warmBig
++		}
++		p.burst, p.hits, p.cur, p.prev, p.win = 0, 0, 0, 0, now
++	}
++	switch el := now.Sub(p.win); {
++	case el >= 2*warmWindow:
++		p.win, p.prev, p.cur = now, 0, 0
++	case el >= warmWindow:
++		p.win, p.prev, p.cur = now, p.cur, 0
++	}
++	p.last = now
++	p.burst++
++	p.cur++
++}
++
++// wantLocked is how many spares the present rate deserves.
++func (p *warmPool) wantLocked() int {
++	if p.disabled || p.failing || p.burst == 1 && p.lonely >= warmLonely {
++		return 0
++	}
++	most := warmMax
++	if p.sealed || p.usual == 0 {
++		most = min(most, warmSealed)
++	}
++	n := max(p.cur, p.prev)
++	if p.big {
++		n = max(n, 2)
++	}
++	return min(n, most)
++}
++
++func (p *warmPool) hedgeLocked() time.Duration {
++	if hedgeMax == 0 || p.disabled || p.failing {
++		return 0
++	}
++	if p.usual == 0 {
++		return hedgeMax
++	}
++	return min(max(3*p.usual, hedgeMin), hedgeMax)
++}
++
++// startLocked dials in the background, on behalf of nobody in particular.
++func (p *warmPool) startLocked(ctx context.Context, dialer internet.Dialer, ob *session.Outbound, now time.Time) *warmConn {
++	c := &warmConn{start: now, done: make(chan struct{})}
++	own := &session.Outbound{Target: ob.Target, Tag: ob.Tag, Name: ob.Name}
++	ctx = session.ContextWithOutbounds(context.WithoutCancel(ctx), []*session.Outbound{own})
++	go func() {
++		ctx, cancel := context.WithTimeout(ctx, warmDialLimit)
++		defer cancel()
++		var sealed bool
++		c.conn, c.err = dialer.Dial(ctx, p.dest)
++		c.took = time.Since(c.start)
++		if c.err == nil {
++			c.tcp, sealed = rawTCP(c.conn)
++			if c.tcp != nil && p.pace != nil {
++				p.pace.sample(tcpRTT(c.tcp), c.start, time.Now())
++			}
++		}
++		p.mu.Lock()
++		p.failing = c.err != nil
++		if c.err == nil {
++			p.sealed = sealed
++			if p.usual == 0 {
++				p.usual = c.took
++			} else {
++				p.usual += (c.took - p.usual) / 8
++			}
++			// a source address that depends on the device, or a connection whose
++			// state cannot be seen: such a one must not be kept for others
++			if own.Gateway != nil || c.tcp == nil {
++				p.disableLocked()
++			}
++		}
++		p.mu.Unlock()
++		close(c.done)
++	}()
++	return c
++}
++
++// takeLocked picks the oldest spare that is connected, or else the dial that has
++// been under way the longest.
++func (p *warmPool) takeLocked(now time.Time) *warmConn {
++	p.sweepLocked(now)
++	pick := -1
++	for i, c := range p.idle {
++		if c.ready() {
++			pick = i
++			break
++		}
++		if pick < 0 {
++			pick = i
++		}
++	}
++	if pick < 0 {
++		return nil
++	}
++	c := p.idle[pick]
++	p.idle = append(p.idle[:pick], p.idle[pick+1:]...)
++	return c
++}
++
++// sweepLocked drops spares that are too old, failed or closed by the server.
++func (p *warmPool) sweepLocked(now time.Time) {
++	kept := p.idle[:0]
++	for _, c := range p.idle {
++		age := now.Sub(c.start)
++		if c.ready() {
++			if c.err != nil {
++				continue
++			}
++			if !established(c.tcp) {
++				// the server (or a CDN) is less patient than ttl; one that will not
++				// even wait warmMinTTL, again and again, is not worth it
++				if less := age * 3 / 4; less < p.ttl {
++					p.ttl = max(less, warmMinTTL)
++				}
++				if p.ttl == warmMinTTL {
++					if p.strikes++; p.strikes >= warmStrikes {
++						p.disabled = true
++					}
++				}
++				c.conn.Close()
++				continue
++			}
++		}
++		if age >= p.ttl {
++			c.discard()
++			continue
++		}
++		kept = append(kept, c)
++	}
++	clear(p.idle[len(kept):])
++	p.idle = kept
++	if p.disabled {
++		p.disableLocked()
++	}
++}
++
++// armLocked wakes up once, when the oldest spare is due.
++func (p *warmPool) armLocked() {
++	if len(p.idle) == 0 {
++		return
++	}
++	d := max(time.Until(p.idle[0].start.Add(p.ttl)), time.Millisecond)
++	if p.timer == nil {
++		p.timer = time.AfterFunc(d, func() {
++			p.mu.Lock()
++			defer p.mu.Unlock()
++			p.sweepLocked(time.Now())
++			p.armLocked()
++		})
++		return
++	}
++	p.timer.Reset(d)
++}
++
++// keep puts a dial nobody waits for any more into the pool.
++func (p *warmPool) keep(c *warmConn) {
++	if c == nil {
++		return
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if p.disabled || len(p.idle) >= warmMax || time.Since(c.start) >= p.ttl {
++		c.discard()
++		return
++	}
++	i := len(p.idle)
++	for i > 0 && p.idle[i-1].start.After(c.start) {
++		i--
++	}
++	p.idle = append(p.idle, nil)
++	copy(p.idle[i+1:], p.idle[i:])
++	p.idle[i] = c
++	p.armLocked()
++}
++
++func (p *warmPool) disableLocked() {
++	p.disabled = true
++	for _, c := range p.idle {
++		c.discard()
++	}
++	p.idle = nil
++	if p.timer != nil {
++		p.timer.Stop()
++	}
++}
++
++func (p *warmPool) close() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.disableLocked()
++}
++
++// rawTCP finds the socket under the transport's layers, nil if there is none,
++// and tells whether one of them encrypts.
++func rawTCP(conn net.Conn) (tcp *net.TCPConn, sealed bool) {
++	for range 8 {
++		switch c := conn.(type) {
++		case *net.TCPConn:
++			return c, sealed
++		case *stat.CounterConnection:
++			conn = c.Connection
++		case *httpheader.Conn:
++			conn = c.Conn
++		case *httpupgrade.ConnRF:
++			conn = c.Conn
++		case interface{ NetConn() net.Conn }:
++			if _, ok := conn.(interface{ Handshake() error }); ok {
++				sealed = true
++			}
++			conn = c.NetConn()
++		default:
++			return nil, sealed
++		}
++	}
++	return nil, sealed
++}
+diff --git a/proxy/vless/outbound/warm_linux.go b/proxy/vless/outbound/warm_linux.go
+new file mode 100644
+index 0000000..c460f4b
+--- /dev/null
++++ b/proxy/vless/outbound/warm_linux.go
+@@ -0,0 +1,66 @@
++package outbound
++
++import (
++	"net"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++// established reports whether neither side has closed the connection.
++func established(c *net.TCPConn) bool {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return false
++	}
++	ok := false
++	rc.Control(func(fd uintptr) {
++		info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
++		ok = err == nil && info.State == 1 // TCP_ESTABLISHED
++	})
++	return ok
++}
++
++// tcpRTT is the smoothed round trip of the connection, 0 if unknown.
++func tcpRTT(c *net.TCPConn) (rtt time.Duration) {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	rc.Control(func(fd uintptr) {
++		if info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil {
++			rtt = time.Duration(info.Rtt) * time.Microsecond
++		}
++	})
++	return rtt
++}
++
++// unacked is how much the connection still has to get to the other side.
++func unacked(c *net.TCPConn) (n int64) {
++	rc, err := c.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	rc.Control(func(fd uintptr) {
++		if q, err := unix.IoctlGetInt(int(fd), unix.TIOCOUTQ); err == nil {
++			n = int64(q)
++		}
++	})
++	return n
++}
++
++// setWindow sets how much the other side may have under way. Setting the
++// receive buffer ends the kernel's own tuning, and on older kernels (3.18, for
++// one) the ceiling of the window (window_clamp) then stays where it was at that
++// moment: without raising it the window could shrink but never grow again.
++func setWindow(c *net.TCPConn, w int) {
++	if rc, err := c.SyscallConn(); err == nil {
++		rc.Control(func(fd uintptr) {
++			// net.core.rmem_max caps SO_RCVBUF: with a small one the window could not reach what the link needs
++			if unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, w) != nil {
++				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, w)
++			}
++			unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_WINDOW_CLAMP, 2*paceMaxWin)
++		})
++	}
++}
+diff --git a/proxy/vless/outbound/warm_other.go b/proxy/vless/outbound/warm_other.go
+new file mode 100644
+index 0000000..c02d549
+--- /dev/null
++++ b/proxy/vless/outbound/warm_other.go
+@@ -0,0 +1,16 @@
++//go:build !linux
++
++package outbound
++
++import (
++	"net"
++	"time"
++)
++
++func established(*net.TCPConn) bool { return true }
++
++func tcpRTT(*net.TCPConn) time.Duration { return 0 }
++
++func unacked(*net.TCPConn) int64 { return 0 }
++
++func setWindow(c *net.TCPConn, w int) { c.SetReadBuffer(w) }
+diff --git a/proxy/vless/outbound/warm_test.go b/proxy/vless/outbound/warm_test.go
+new file mode 100644
+index 0000000..9fb6e83
+--- /dev/null
++++ b/proxy/vless/outbound/warm_test.go
+@@ -0,0 +1,319 @@
++package outbound
++
++import (
++	"context"
++	"errors"
++	"io"
++	gonet "net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++// fakeDialer connects to a local server after a delay chosen by the test.
++type fakeDialer struct {
++	internet.Dialer
++	addr  string
++	dials atomic.Int32
++	delay func(n int32) (time.Duration, error)
++}
++
++func (d *fakeDialer) Dial(ctx context.Context, _ net.Destination) (stat.Connection, error) {
++	wait, fail := d.delay(d.dials.Add(1))
++	select {
++	case <-time.After(wait):
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++	if fail != nil {
++		return nil, fail
++	}
++	return gonet.Dial("tcp", d.addr)
++}
++
++type server struct {
++	gonet.Listener
++	open atomic.Int32
++}
++
++// newServer drops a silent connection after patience.
++func newServer(t *testing.T, patience time.Duration) *server {
++	l, err := gonet.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	s := &server{Listener: l}
++	t.Cleanup(func() { l.Close() })
++	go func() {
++		for {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			s.open.Add(1)
++			go func() {
++				c.SetReadDeadline(time.Now().Add(patience))
++				io.Copy(io.Discard, c)
++				c.Close()
++				s.open.Add(-1)
++			}()
++		}
++	}()
++	return s
++}
++
++func setup(t *testing.T, patience, delay time.Duration) (*warmPool, *fakeDialer, *server, func(context.Context) (stat.Connection, error)) {
++	s := newServer(t, patience)
++	d := &fakeDialer{addr: s.Addr().String(), delay: func(int32) (time.Duration, error) { return delay, nil }}
++	p := &warmPool{}
++	t.Cleanup(p.close)
++	dest := net.TCPDestination(net.LocalHostIP, 1)
++	return p, d, s, func(ctx context.Context) (stat.Connection, error) {
++		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
++		return p.dial(ctx, d, dest)
++	}
++}
++
++func eventually(t *testing.T, what string, ok func() bool) {
++	t.Helper()
++	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
++		if time.Now().After(end) {
++			t.Fatal("never happened: ", what)
++		}
++	}
++}
++
++func TestWarmBurstThenIdle(t *testing.T) {
++	t.Parallel()
++	p, d, s, dial := setup(t, time.Minute, 100*time.Millisecond)
++	fast := 0
++	seen := map[stat.Connection]bool{}
++	for range 10 {
++		start := time.Now()
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		if seen[c] {
++			t.Fatal("one connection was given out twice")
++		}
++		seen[c] = true
++		if time.Since(start) < 50*time.Millisecond {
++			fast++
++		}
++		time.Sleep(120 * time.Millisecond)
++	}
++	if fast < 8 {
++		t.Errorf("only %d of 10 were ready", fast)
++	}
++	eventually(t, "spares closed", func() bool { return int(s.open.Load()) == len(seen) })
++	n := d.dials.Load()
++	if int(n) > len(seen)+warmMax {
++		t.Errorf("%d dials for %d connections", n, len(seen))
++	}
++	time.Sleep(warmTTL)
++	if d.dials.Load() != n {
++		t.Error("dialed while idle")
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if len(p.idle) != 0 || p.disabled {
++		t.Error("state", len(p.idle), p.disabled)
++	}
++	for c := range seen {
++		c.Close()
++	}
++}
++
++func TestWarmLonely(t *testing.T) {
++	t.Parallel()
++	p, d, _, dial := setup(t, time.Minute, 0)
++	for range 6 {
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		c.Close()
++		time.Sleep(100 * time.Millisecond)
++		p.mu.Lock() // let time pass
++		p.last = p.last.Add(-time.Minute)
++		p.win = p.win.Add(-time.Minute)
++		for _, w := range p.idle {
++			<-w.done
++			w.start = w.start.Add(-time.Minute)
++		}
++		p.mu.Unlock()
++	}
++	if n := d.dials.Load(); n > 6+warmLonely+1 {
++		t.Errorf("%d dials for 6 lonely connections", n)
++	}
++}
++
++func TestWarmImpatientServer(t *testing.T) {
++	t.Parallel()
++	p, d, _, dial := setup(t, 300*time.Millisecond, 0)
++	for range 30 {
++		c, err := dial(context.Background())
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !established(c.(*net.TCPConn)) {
++			t.Fatal("got a dead connection")
++		}
++		c.Close()
++		time.Sleep(400 * time.Millisecond)
++		if p.mu.Lock(); p.disabled {
++			p.mu.Unlock()
++			break
++		}
++		p.mu.Unlock()
++	}
++	p.mu.Lock()
++	off := p.disabled
++	p.mu.Unlock()
++	if !off {
++		t.Error("spares still opened for a server that never keeps them")
++	}
++	n := d.dials.Load()
++	c, err := dial(context.Background())
++	if err != nil || d.dials.Load() != n+1 {
++		t.Fatal("ordinary dialing", err)
++	}
++	c.Close()
++}
++
++func TestHedge(t *testing.T) {
++	t.Parallel()
++	_, d, _, dial := setup(t, time.Minute, 0)
++	d.delay = func(n int32) (time.Duration, error) {
++		if n == 1 || n == 2 { // the request and its spare are stuck
++			return 3 * time.Second, nil
++		}
++		return 20 * time.Millisecond, nil
++	}
++	start := time.Now()
++	c, err := dial(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.Close()
++	if el := time.Since(start); el > hedgeMax+300*time.Millisecond {
++		t.Errorf("took %v", el)
++	}
++}
++
++func TestWarmErrorAndCancel(t *testing.T) {
++	t.Parallel()
++	p, d, s, dial := setup(t, time.Minute, 0)
++	boom := errors.New("boom")
++	var fail atomic.Bool
++	fail.Store(true)
++	d.delay = func(int32) (time.Duration, error) {
++		if fail.Load() {
++			return 0, boom
++		}
++		return 200 * time.Millisecond, nil
++	}
++	for range 5 {
++		if _, err := dial(context.Background()); !errors.Is(err, boom) {
++			t.Fatal(err)
++		}
++	}
++	fail.Store(false)
++	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
++	defer cancel()
++	start := time.Now()
++	if _, err := dial(ctx); err == nil || time.Since(start) > 150*time.Millisecond {
++		t.Error("cancel ignored", err, time.Since(start))
++	}
++	time.Sleep(300 * time.Millisecond)
++	p.close()
++	eventually(t, "all closed", func() bool { return s.open.Load() == 0 })
++}
++
++func TestWarmConcurrent(t *testing.T) {
++	t.Parallel()
++	p, _, s, dial := setup(t, time.Minute, 5*time.Millisecond)
++	var seen sync.Map
++	var wg sync.WaitGroup
++	for range 20 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for range 50 {
++				c, err := dial(context.Background())
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				if _, dup := seen.LoadOrStore(c, true); dup {
++					t.Error("given out twice")
++				}
++				c.Close()
++			}
++		}()
++	}
++	wg.Wait()
++	p.close()
++	eventually(t, "all closed", func() bool { return s.open.Load() == 0 })
++}
++
++func TestExpect(t *testing.T) {
++	t.Parallel()
++	p, d, _, dial := setup(t, time.Minute, 100*time.Millisecond)
++	p.expect(d) // no request yet: the destination is not known
++	c, err := dial(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.Close()
++	forget := func() { // a long pause
++		time.Sleep(150 * time.Millisecond)
++		p.mu.Lock()
++		defer p.mu.Unlock()
++		p.last = p.last.Add(-time.Minute)
++		if !p.hintAt.IsZero() {
++			p.hintAt = p.hintAt.Add(-time.Minute)
++		}
++		for _, w := range p.idle {
++			<-w.done
++			w.start = w.start.Add(-time.Minute)
++		}
++	}
++	forget()
++	p.expect(d)
++	p.expect(d) // the second name of the same page
++	time.Sleep(120 * time.Millisecond)
++	start := time.Now()
++	if c, err = dial(context.Background()); err != nil || time.Since(start) > 50*time.Millisecond {
++		t.Fatal(err, time.Since(start))
++	}
++	c.Close()
++	forget()
++	n := d.dials.Load()
++	for range 10 { // a phone that only looks names up
++		p.expect(d)
++		forget()
++	}
++	if got := d.dials.Load() - n; got > warmLonely {
++		t.Errorf("%d dials for lookups that led nowhere", got)
++	}
++}
++
++func TestNoSparesWhenDown(t *testing.T) {
++	t.Parallel()
++	_, d, _, dial := setup(t, time.Minute, 0)
++	d.delay = func(int32) (time.Duration, error) { return 0, errors.New("network is unreachable") }
++	for range 50 {
++		dial(context.Background())
++	}
++	if n := d.dials.Load(); n > 53 {
++		t.Errorf("%d dials for 50 requests", n)
++	}
++}
+diff --git a/transport/internet/httpupgrade/dialer.go b/transport/internet/httpupgrade/dialer.go
+index 8b1ee63..a53dcf4 100644
+--- a/transport/internet/httpupgrade/dialer.go
++++ b/transport/internet/httpupgrade/dialer.go
+@@ -2,11 +2,14 @@ package httpupgrade
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"context"
+ 	"net/http"
+ 	"net/url"
+ 	"strings"
++	"sync"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -32,15 +35,9 @@ func (c *ConnRF) Read(b []byte) (int, error) {
+ 		// c.pending (the original drained it into b, which could not hold it
+ 		// when b was shorter, e.g. the zero-length read right after dialing)
+ 		reader := bufio.NewReaderSize(c.Conn, 4096)
+-		resp, err := http.ReadResponse(reader, c.Req) // nolint:bodyclose
+-		if err != nil {
++		if err := readUpgrade(reader); err != nil {
+ 			return 0, err
+ 		}
+-		if resp.Status != "101 Switching Protocols" ||
+-			strings.ToLower(resp.Header.Get("Upgrade")) != "websocket" ||
+-			strings.ToLower(resp.Header.Get("Connection")) != "upgrade" {
+-			return 0, errors.New("unrecognized reply")
+-		}
+ 		if n := reader.Buffered(); n > 0 {
+ 			c.pending, _ = reader.Peek(n)
+ 		}
+@@ -74,7 +71,7 @@ func (c *ConnRF) TakePending() ([]byte, bool) {
+ 	return p, true
+ }
+ 
+-func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (net.Conn, error) {
++func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (_ net.Conn, failed error) {
+ 	transportConfiguration := streamSettings.ProtocolSettings.(*Config)
+ 
+ 	pconn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
+@@ -86,6 +83,22 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
+ 		}
+ 		return nil, err
+ 	}
++	// The server gets handshakeTimeout for TLS and the 101 together, and a
++	// canceled dial ends at once. Without this a server that accepts and then
++	// says nothing would hold the connection for minutes; a failed handshake
++	// must not leave the socket behind either.
++	pconn.SetDeadline(time.Now().Add(handshakeTimeout))
++	stop := context.AfterFunc(ctx, func() { pconn.SetDeadline(time.Unix(1, 0)) })
++	defer func() {
++		if !stop() && failed == nil {
++			failed = ctx.Err()
++		}
++		if failed != nil {
++			pconn.Close()
++			return
++		}
++		pconn.SetDeadline(time.Time{})
++	}()
+ 
+ 	var conn net.Conn
+ 	var requestURL url.URL
+@@ -125,7 +138,11 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
+ 	req.Header.Set("Connection", "Upgrade")
+ 	req.Header.Set("Upgrade", "websocket")
+ 
+-	err = req.Write(conn)
++	request, err := requestBytes(transportConfiguration, req)
++	if err != nil {
++		return nil, err
++	}
++	_, err = conn.Write(request)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -146,6 +163,69 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
+ 	return connRF, nil
+ }
+ 
++const handshakeTimeout = 8 * time.Second
++
++type requestKey struct {
++	config *Config
++	host   string
++}
++
++var requests sync.Map // requestKey -> []byte: the request is the same every time
++
++func requestBytes(config *Config, req *http.Request) ([]byte, error) {
++	key := requestKey{config, req.URL.Host}
++	if b, ok := requests.Load(key); ok {
++		return b.([]byte), nil
++	}
++	var b bytes.Buffer
++	if err := req.Write(&b); err != nil {
++		return nil, err
++	}
++	requests.Store(key, b.Bytes())
++	return b.Bytes(), nil
++}
++
++// readUpgrade reads the 101 response and nothing after it.
++func readUpgrade(r *bufio.Reader) error {
++	line, err := r.ReadSlice('\n')
++	if err != nil {
++		return err
++	}
++	proto, status, _ := strings.Cut(strings.TrimSpace(string(line)), " ")
++	if !strings.HasPrefix(proto, "HTTP/1.") || strings.TrimSpace(status) != "101 Switching Protocols" {
++		return errors.New("unrecognized reply: ", proto, " ", status)
++	}
++	var upgrade, connection bool
++	for range 200 {
++		line, err = r.ReadSlice('\n')
++		if err == bufio.ErrBufferFull { // a huge header, none of ours
++			for err == bufio.ErrBufferFull {
++				_, err = r.ReadSlice('\n')
++			}
++			line = []byte("-")
++		}
++		if err != nil {
++			return err
++		}
++		line = bytes.TrimSpace(line)
++		if len(line) == 0 {
++			if !upgrade || !connection {
++				return errors.New("unrecognized reply")
++			}
++			return nil
++		}
++		name, value, _ := bytes.Cut(line, []byte(":"))
++		value = bytes.TrimSpace(value)
++		switch {
++		case bytes.EqualFold(name, []byte("Upgrade")):
++			upgrade = upgrade || bytes.EqualFold(value, []byte("websocket"))
++		case bytes.EqualFold(name, []byte("Connection")):
++			connection = connection || bytes.EqualFold(value, []byte("upgrade"))
++		}
++	}
++	return errors.New("unrecognized reply: too many headers")
++}
++
+ // http.Header.Add() will convert headers to MIME header format.
+ // Some people don't like this because they want to send "Web*S*ocket".
+ // So we add a simple function to replace that method.
+diff --git a/transport/internet/httpupgrade/upgrade_test.go b/transport/internet/httpupgrade/upgrade_test.go
+new file mode 100644
+index 0000000..15e7c01
+--- /dev/null
++++ b/transport/internet/httpupgrade/upgrade_test.go
+@@ -0,0 +1,77 @@
++package httpupgrade
++
++import (
++	"bufio"
++	"context"
++	"io"
++	gonet "net"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/transport/internet"
++)
++
++func TestReadUpgrade(t *testing.T) {
++	const ok = "HTTP/1.1 101 Switching Protocols\r\n"
++	for in, good := range map[string]bool{
++		ok + "Upgrade: websocket\r\nConnection: Upgrade\r\n\r\nrest":                                          true,
++		ok + "upgrade: WebSocket\r\nCONNECTION:upgrade\r\nNEL: " + strings.Repeat("x", 3000) + "\r\n\r\nrest": true,
++		ok + "X: " + strings.Repeat("x", 20000) + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nrest": true,
++		ok + "\r\nrest":                       false,
++		ok + "Upgrade: websocket\r\n\r\nrest": false,
++		"HTTP/1.1 403 Forbidden\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nrest": false,
++		ok + "Upgrade: websocket\r\nConnection: Upg":                                      false,
++		"garbage\n": false,
++		"":          false,
++	} {
++		r := bufio.NewReaderSize(strings.NewReader(in), 4096)
++		err := readUpgrade(r)
++		if (err == nil) != good {
++			t.Errorf("%.60q: %v", in, err)
++		}
++		if err == nil {
++			if rest, _ := io.ReadAll(r); string(rest) != "rest" {
++				t.Errorf("rest %q", rest)
++			}
++		}
++	}
++}
++
++// A server that accepts and stays silent, or refuses, must cost neither time nor a socket.
++func TestFailedUpgradeCloses(t *testing.T) {
++	l, err := gonet.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	closed := make(chan bool, 2)
++	go func() {
++		for i := 0; ; i++ {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			if i == 1 {
++				c.Write([]byte("HTTP/1.1 503 Busy\r\n\r\n"))
++			}
++			go func() { io.Copy(io.Discard, c); c.Close(); closed <- true }()
++		}
++	}()
++	s := &internet.MemoryStreamConfig{ProtocolName: protocolName, ProtocolSettings: &Config{Host: "a", Path: "/"}}
++	for range 2 {
++		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++		start := time.Now()
++		_, err := Dial(ctx, net.DestinationFromAddr(l.Addr()), s)
++		cancel()
++		if err == nil || time.Since(start) > time.Second {
++			t.Fatal(err, time.Since(start))
++		}
++		select {
++		case <-closed:
++		case <-time.After(time.Second):
++			t.Fatal("the socket was left open")
++		}
++	}
++}
+diff --git a/transport/internet/ipcache.go b/transport/internet/ipcache.go
+new file mode 100644
+index 0000000..e576538
+--- /dev/null
++++ b/transport/internet/ipcache.go
+@@ -0,0 +1,96 @@
++package internet
++
++import (
++	"context"
++	gonet "net"
++	"sync"
++	"time"
++)
++
++// ipCache remembers the IPv4 address of the few names the system dialer
++// connects to (the proxy server). Without it every new connection starts with
++// a DNS question over the mobile network. Names without IPv4 are left alone.
++type ipCache struct {
++	ask4 func(ctx context.Context, name string) ([]gonet.IP, error)
++	mu   sync.Mutex
++	m    map[string]*ipEntry
++}
++
++type ipEntry struct {
++	ips    []string
++	next   int
++	at     time.Time
++	asking bool
++}
++
++const (
++	ipFresh   = time.Minute      // older: used once more while a new answer is fetched
++	ipStale   = 10 * time.Minute // older: not used
++	ipEntries = 64
++)
++
++var serverIPs = &ipCache{m: map[string]*ipEntry{}, ask4: func(ctx context.Context, name string) ([]gonet.IP, error) {
++	return gonet.DefaultResolver.LookupIP(ctx, "ip4", name)
++}}
++
++// lookup never waits: an unknown name returns "" and is asked for in the
++// background, so the first connection goes the ordinary way.
++func (c *ipCache) lookup(name string) string {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	e := c.m[name]
++	if e == nil {
++		if len(c.m) >= ipEntries {
++			clear(c.m)
++		}
++		e = &ipEntry{}
++		c.m[name] = e
++	}
++	age := time.Since(e.at)
++	if (len(e.ips) == 0 || age > ipFresh) && !e.asking {
++		e.asking = true
++		go c.ask(name, e)
++	}
++	if len(e.ips) == 0 || age > ipStale {
++		return ""
++	}
++	return e.ips[e.next%len(e.ips)]
++}
++
++func (c *ipCache) ask(name string, e *ipEntry) {
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	ips, err := c.ask4(ctx, name)
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	e.asking = false
++	if err != nil || len(ips) == 0 {
++		return
++	}
++	fresh := make([]string, len(ips))
++	for i, ip := range ips {
++		fresh[i] = ip.String()
++	}
++	// keep using the same address while the name still has it
++	if len(e.ips) > 0 {
++		cur := e.ips[e.next%len(e.ips)]
++		for i, ip := range fresh {
++			if ip == cur {
++				fresh[0], fresh[i] = fresh[i], fresh[0]
++				break
++			}
++		}
++	}
++	e.ips, e.next, e.at = fresh, 0, time.Now()
++}
++
++// forget is called when ip did not answer.
++func (c *ipCache) forget(name, ip string) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if e := c.m[name]; e != nil && len(e.ips) > 0 && e.ips[e.next%len(e.ips)] == ip {
++		if e.next++; e.next >= len(e.ips) {
++			e.ips, e.next = nil, 0
++		}
++	}
++}
+diff --git a/transport/internet/ipcache_test.go b/transport/internet/ipcache_test.go
+new file mode 100644
+index 0000000..c8fa255
+--- /dev/null
++++ b/transport/internet/ipcache_test.go
+@@ -0,0 +1,59 @@
++package internet
++
++import (
++	"context"
++	"errors"
++	gonet "net"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestIPCache(t *testing.T) {
++	var asked atomic.Int32
++	var answer atomic.Value
++	answer.Store([]gonet.IP{gonet.IPv4(1, 1, 1, 1), gonet.IPv4(2, 2, 2, 2)})
++	ask := func(context.Context, string) ([]gonet.IP, error) {
++		asked.Add(1)
++		if a := answer.Load().([]gonet.IP); len(a) > 0 {
++			return a, nil
++		}
++		return nil, errors.New("no answer")
++	}
++	c := &ipCache{m: map[string]*ipEntry{}, ask4: ask}
++	want := func(ip string) {
++		t.Helper()
++		if got := c.lookup("a"); got != ip {
++			t.Fatalf("got %q, want %q", got, ip)
++		}
++		time.Sleep(20 * time.Millisecond) // background answer
++	}
++	older := func(d time.Duration) {
++		c.mu.Lock()
++		c.m["a"].at = c.m["a"].at.Add(-d)
++		c.mu.Unlock()
++	}
++	want("")
++	want("1.1.1.1")
++	want("1.1.1.1")
++	if asked.Load() != 1 {
++		t.Fatal("asked", asked.Load())
++	}
++	c.forget("a", "1.1.1.1")
++	want("2.2.2.2")
++	older(2 * time.Minute) // stale: used, refreshed, and the working address stays
++	want("2.2.2.2")
++	want("2.2.2.2")
++	if asked.Load() != 2 {
++		t.Fatal("asked", asked.Load())
++	}
++	c.forget("a", "2.2.2.2")
++	c.forget("a", "1.1.1.1")
++	want("") // none left: ordinary way
++	want("1.1.1.1")
++	answer.Store([]gonet.IP{})
++	older(2 * time.Minute)
++	want("1.1.1.1") // DNS is down: go on with what worked
++	older(20 * time.Minute)
++	want("")
++}
+diff --git a/transport/internet/reality/reality.go b/transport/internet/reality/reality.go
+index dca4e95..ecc4dcc 100644
+--- a/transport/internet/reality/reality.go
++++ b/transport/internet/reality/reality.go
+@@ -138,6 +138,9 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
+ 	}
+ 	uConn.UConn = utls.UClient(c, utlsConfig, *fingerprint)
+ 	{
++		if err := tls.PreferChaCha(uConn.UConn); err != nil {
++			return nil, err
++		}
+ 		uConn.BuildHandshakeState()
+ 		hello := uConn.HandshakeState.Hello
+ 		hello.SessionId = make([]byte, 32)
+diff --git a/transport/internet/system_dialer.go b/transport/internet/system_dialer.go
+index ceb6ebc..c6269dd 100644
+--- a/transport/internet/system_dialer.go
++++ b/transport/internet/system_dialer.go
+@@ -143,6 +143,15 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
+ 		}
+ 	}
+ 
++	if dest.Address.Family().IsDomain() && dest.Network == net.Network_TCP {
++		if ip := serverIPs.lookup(dest.Address.Domain()); ip != "" {
++			conn, err := dialer.DialContext(ctx, "tcp", gonet.JoinHostPort(ip, dest.Port.String()))
++			if err == nil || ctx.Err() != nil {
++				return conn, err
++			}
++			serverIPs.forget(dest.Address.Domain(), ip) // moved? ask again, the ordinary way
++		}
++	}
+ 	return dialer.DialContext(ctx, dest.Network.SystemString(), dest.NetAddr())
+ }
+ 
+diff --git a/transport/internet/tcp/dialer.go b/transport/internet/tcp/dialer.go
+index 65bacf3..b389c89 100644
+--- a/transport/internet/tcp/dialer.go
++++ b/transport/internet/tcp/dialer.go
+@@ -17,13 +17,20 @@ import (
+ )
+ 
+ // Dial dials a new TCP connection to the given destination.
+-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
++func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (_ stat.Connection, failed error) {
+ 	errors.LogInfo(ctx, "dialing TCP to ", dest)
+ 	conn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
++	raw := conn
++	defer func() {
++		if failed != nil {
++			raw.Close() // a failed handshake must not leave the socket behind
++		}
++	}()
++
+ 	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
+ 		mitmServerName := session.MitmServerNameFromContext(ctx)
+ 		mitmAlpn11 := session.MitmAlpn11FromContext(ctx)
+diff --git a/transport/internet/tls/chacha.go b/transport/internet/tls/chacha.go
+new file mode 100644
+index 0000000..8eb940e
+--- /dev/null
++++ b/transport/internet/tls/chacha.go
+@@ -0,0 +1,69 @@
++package tls
++
++import (
++	"runtime"
++	"slices"
++
++	utls "github.com/refraction-networking/utls"
++	"github.com/xtls/xray-core/common/platform"
++)
++
++// chachaFirst: a 32-bit ARM has no AES instructions, and there AES-GCM takes
++// several times the CPU of ChaCha20-Poly1305. Chrome itself asks for ChaCha20
++// first on such devices, so its fingerprint stays a genuine one.
++//
++// XRAY_CHACHA_FIRST=off keeps the order of a desktop.
++var chachaFirst = func() bool {
++	switch platform.NewEnvFlag("xray.chacha.first").GetValue(func() string { return "" }) {
++	case "0", "off", "no", "false", "disable", "disabled":
++		return false
++	case "1", "on":
++		return true
++	}
++	return runtime.GOARCH == "arm"
++}()
++
++// PreferChaCha puts ChaCha20 first in the ClientHello of a Chrome fingerprint,
++// like Chrome without AES instructions. Call it before the hello is used.
++func PreferChaCha(c *utls.UConn) error {
++	if !chachaFirst || c.ClientHelloID.Client != utls.HelloChrome_Auto.Client {
++		return nil
++	}
++	if err := c.BuildHandshakeState(); err != nil {
++		return err
++	}
++	if !reorder(c.HandshakeState.Hello.CipherSuites) {
++		return nil
++	}
++	return c.BuildHandshakeState()
++}
++
++// reorder tells whether it changed anything.
++func reorder(suites []uint16) bool {
++	rank := func(s uint16) int {
++		switch s {
++		case utls.TLS_CHACHA20_POLY1305_SHA256:
++			return 1
++		case utls.TLS_AES_128_GCM_SHA256, utls.TLS_AES_256_GCM_SHA384:
++			return 2
++		case utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305, utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305:
++			return 3
++		case utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
++			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:
++			return 4
++		}
++		return 0
++	}
++	// GREASE stays in front and the old suites behind
++	from := slices.IndexFunc(suites, func(s uint16) bool { return rank(s) > 0 })
++	if from < 0 {
++		return false
++	}
++	to := from
++	for to < len(suites) && rank(suites[to]) > 0 {
++		to++
++	}
++	before := slices.Clone(suites)
++	slices.SortStableFunc(suites[from:to], func(a, b uint16) int { return rank(a) - rank(b) })
++	return !slices.Equal(before, suites)
++}
+diff --git a/transport/internet/tls/chacha_test.go b/transport/internet/tls/chacha_test.go
+new file mode 100644
+index 0000000..8fe6585
+--- /dev/null
++++ b/transport/internet/tls/chacha_test.go
+@@ -0,0 +1,73 @@
++package tls
++
++import (
++	"context"
++	gotls "crypto/tls"
++	"io"
++	"net"
++	"net/http/httptest"
++	"testing"
++
++	utls "github.com/refraction-networking/utls"
++)
++
++func TestPreferChaCha(t *testing.T) {
++	defer func(v bool) { chachaFirst = v }(chachaFirst)
++	srv := httptest.NewTLSServer(nil)
++	defer srv.Close()
++	hello := func(id *utls.ClientHelloID, on, websocket bool, max uint16) (suites []uint16, used uint16) {
++		chachaFirst = on
++		l, _ := net.Listen("tcp", "127.0.0.1:0")
++		defer l.Close()
++		go func() {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			cfg := srv.TLS.Clone()
++			cfg.MaxVersion = max
++			cfg.GetConfigForClient = func(h *gotls.ClientHelloInfo) (*gotls.Config, error) { suites = h.CipherSuites; return nil, nil }
++			s := gotls.Server(c, cfg)
++			io.Copy(s, s)
++			c.Close()
++		}()
++		c, err := net.Dial("tcp", l.Addr().String())
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer c.Close()
++		u := UClient(c, &gotls.Config{InsecureSkipVerify: true, ServerName: "a.com"}, id).(*UConn)
++		if websocket {
++			err = u.WebsocketHandshakeContext(context.Background())
++		} else {
++			err = u.HandshakeContext(context.Background())
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		u.Write([]byte("hello"))
++		b := make([]byte, 5)
++		if _, err := io.ReadFull(u, b); err != nil || string(b) != "hello" {
++			t.Fatal(err)
++		}
++		return suites, u.ConnectionState().CipherSuite
++	}
++	for _, ws := range []bool{false, true} {
++		off, _ := hello(&utls.HelloChrome_Auto, false, ws, gotls.VersionTLS13)
++		on, used := hello(&utls.HelloChrome_Auto, true, ws, gotls.VersionTLS13)
++		if used != utls.TLS_CHACHA20_POLY1305_SHA256 {
++			t.Errorf("%x used", used)
++		}
++		if len(on) != len(off) || on[1] != 0x1303 || on[2] != 0x1301 || on[4] != 0xcca9 || on[5] != 0xcca8 || on[10] != off[10] {
++			t.Errorf("%x\n%x", off, on)
++		}
++		if _, used = hello(&utls.HelloChrome_Auto, true, ws, gotls.VersionTLS12); used != 0xcca8 && used != 0xcca9 {
++			t.Errorf("TLS 1.2: %x used", used)
++		}
++		a, _ := hello(&utls.HelloFirefox_Auto, false, ws, gotls.VersionTLS13)
++		b, _ := hello(&utls.HelloFirefox_Auto, true, ws, gotls.VersionTLS13)
++		if len(a) != len(b) || a[0] != b[0] {
++			t.Error("Firefox changed")
++		}
++	}
++}
+diff --git a/transport/internet/tls/tls.go b/transport/internet/tls/tls.go
+index 5cb8624..cadfdad 100644
+--- a/transport/internet/tls/tls.go
++++ b/transport/internet/tls/tls.go
+@@ -82,6 +82,14 @@ func (c *UConn) Close() error {
+ 	return c.Conn.Close()
+ }
+ 
++// HandshakeContext is the library's, with ChaCha20 first where AES is slow.
++func (c *UConn) HandshakeContext(ctx context.Context) error {
++	if err := PreferChaCha(c.UConn); err != nil {
++		return err
++	}
++	return c.UConn.HandshakeContext(ctx)
++}
++
+ func (c *UConn) HandshakeContextServerName(ctx context.Context) string {
+ 	if err := c.HandshakeContext(ctx); err != nil {
+ 		return ""
+diff --git a/transport/internet/websocket/connection.go b/transport/internet/websocket/connection.go
+index 97d0483..666c0a0 100644
+--- a/transport/internet/websocket/connection.go
++++ b/transport/internet/websocket/connection.go
+@@ -20,6 +20,7 @@ type connection struct {
+ 	conn       *websocket.Conn
+ 	reader     io.Reader
+ 	remoteAddr net.Addr
++	frames     *frameReader // reads in place of conn when not nil
+ }
+ 
+ func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader, heartbeatPeriod uint32) *connection {
+@@ -43,6 +44,9 @@ func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
+ 
+ // Read implements net.Conn.Read()
+ func (c *connection) Read(b []byte) (int, error) {
++	if c.frames != nil {
++		return c.frames.Read(b)
++	}
+ 	for {
+ 		reader, err := c.getReader()
+ 		if err != nil {
+@@ -103,6 +107,9 @@ func (c *connection) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 	return w.Close()
+ }
+ 
++// NetConn returns the connection below the WebSocket framing.
++func (c *connection) NetConn() net.Conn { return c.conn.NetConn() }
++
+ func (c *connection) Close() error {
+ 	var errs []interface{}
+ 	if err := c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second*5)); err != nil {
+diff --git a/transport/internet/websocket/dialer.go b/transport/internet/websocket/dialer.go
+index c0c4020..62d6ff1 100644
+--- a/transport/internet/websocket/dialer.go
++++ b/transport/internet/websocket/dialer.go
+@@ -80,11 +80,13 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
+ 				// TLS and apply the handshake
+ 				cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
+ 				if err := cn.WebsocketHandshakeContext(ctx); err != nil {
++					pconn.Close()
+ 					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
+ 					return nil, err
+ 				}
+ 				if !tlsConfig.InsecureSkipVerify {
+ 					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
++						pconn.Close()
+ 						errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
+ 						return nil, err
+ 					}
+@@ -123,7 +125,9 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
+ 		return nil, errors.New("failed to dial to (", uri, "): ", reason).Base(err)
+ 	}
+ 
+-	return NewConnection(conn, conn.RemoteAddr(), nil, wsSettings.HeartbeatPeriod), nil
++	c := NewConnection(conn, conn.RemoteAddr(), nil, wsSettings.HeartbeatPeriod)
++	c.frames = newFrameReader(conn)
++	return c, nil
+ }
+ 
+ type delayDialConn struct {
+diff --git a/transport/internet/websocket/frames.go b/transport/internet/websocket/frames.go
+new file mode 100644
+index 0000000..44b954f
+--- /dev/null
++++ b/transport/internet/websocket/frames.go
+@@ -0,0 +1,142 @@
++package websocket
++
++import (
++	"bufio"
++	"encoding/binary"
++	"io"
++	"reflect"
++	"time"
++	"unsafe"
++
++	"github.com/gorilla/websocket"
++	"github.com/xtls/xray-core/common/errors"
++)
++
++// frameReader reads the server's frames in place of the library, which returns
++// at most one frame per Read. This one fills the caller's buffer with every
++// whole and partial frame that has already arrived, so a download needs a
++// fraction of the writes to the device. It never waits once it has something.
++type frameReader struct {
++	conn *websocket.Conn
++	br   *bufio.Reader
++	left uint64 // payload bytes of the current frame not read yet
++	err  error
++}
++
++// newFrameReader returns nil if the library does not look as expected. The
++// connection must be a client's, and nothing may have been read from it.
++func newFrameReader(conn *websocket.Conn) *frameReader {
++	f := reflect.ValueOf(conn).Elem().FieldByName("br")
++	if !f.IsValid() || f.Type() != reflect.TypeOf((*bufio.Reader)(nil)) || f.IsNil() {
++		return nil
++	}
++	return &frameReader{conn: conn, br: (*bufio.Reader)(unsafe.Pointer(f.Pointer()))}
++}
++
++func (r *frameReader) Read(p []byte) (int, error) {
++	n := 0
++	for n < len(p) && r.err == nil {
++		if r.left == 0 {
++			if n > 0 && !r.headerReady() {
++				break
++			}
++			r.err = r.next()
++			continue
++		}
++		if n > 0 && r.br.Buffered() == 0 {
++			break
++		}
++		b := p[n:]
++		if uint64(len(b)) > r.left {
++			b = b[:r.left]
++		}
++		var m int
++		m, r.err = r.br.Read(b)
++		n += m
++		r.left -= uint64(m)
++		if r.err == io.EOF && r.left > 0 {
++			r.err = io.ErrUnexpectedEOF
++		}
++	}
++	if n > 0 || len(p) == 0 {
++		return n, nil
++	}
++	return 0, r.err
++}
++
++// parse looks at the next header. size is 0 while more bytes are needed.
++func parse(b []byte) (op byte, size int, length uint64) {
++	if len(b) < 2 {
++		return 0, 0, 0
++	}
++	op, size, length = b[0]&15, 2, uint64(b[1]&127)
++	switch length {
++	case 126:
++		size = 4
++	case 127:
++		size = 10
++	}
++	if len(b) < size {
++		return op, 0, 0
++	}
++	switch size {
++	case 4:
++		length = uint64(binary.BigEndian.Uint16(b[2:]))
++	case 10:
++		length = binary.BigEndian.Uint64(b[2:])
++	}
++	return op, size, length
++}
++
++// headerReady tells whether next can do without waiting.
++func (r *frameReader) headerReady() bool {
++	b, _ := r.br.Peek(min(r.br.Buffered(), 10))
++	op, size, length := parse(b)
++	return size > 0 && (op < 8 || uint64(r.br.Buffered()-size) >= length)
++}
++
++// next reads one header, and the whole frame if it is a control frame.
++func (r *frameReader) next() error {
++	b, err := r.br.Peek(2)
++	if err != nil {
++		return err
++	}
++	if b[0]&0x70 != 0 || b[1]&0x80 != 0 {
++		return errors.New("bad WebSocket frame")
++	}
++	op, size, length := parse(b)
++	if size == 0 {
++		size = 4
++		if b[1]&127 == 127 {
++			size = 10
++		}
++		if b, err = r.br.Peek(size); err != nil {
++			return err
++		}
++		op, size, length = parse(b)
++	}
++	if op < 8 {
++		if op > 2 || length>>63 != 0 {
++			return errors.New("bad WebSocket frame")
++		}
++		r.br.Discard(size)
++		r.left = length
++		return nil
++	}
++	if length > 125 {
++		return errors.New("bad WebSocket frame")
++	}
++	b, err = r.br.Peek(size + int(length))
++	if err != nil {
++		return err
++	}
++	payload := append([]byte(nil), b[size:]...)
++	r.br.Discard(len(b))
++	switch op {
++	case websocket.CloseMessage:
++		return io.EOF
++	case websocket.PingMessage:
++		r.conn.WriteControl(websocket.PongMessage, payload, time.Now().Add(time.Second))
++	}
++	return nil
++}
+diff --git a/transport/internet/websocket/frames_test.go b/transport/internet/websocket/frames_test.go
+new file mode 100644
+index 0000000..6657116
+--- /dev/null
++++ b/transport/internet/websocket/frames_test.go
+@@ -0,0 +1,132 @@
++package websocket
++
++import (
++	"bytes"
++	"crypto/sha1"
++	"encoding/base64"
++	"io"
++	"math/rand"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/gorilla/websocket"
++)
++
++func TestFrameReader(t *testing.T) {
++	var want bytes.Buffer
++	rnd := rand.New(rand.NewSource(1))
++	msgs := make([][]byte, 400)
++	for i := range msgs {
++		msgs[i] = make([]byte, []int{0, 1, 125, 126, 5000, 8192, 65535, 65536, 100000}[rnd.Intn(9)])
++		rnd.Read(msgs[i])
++		want.Write(msgs[i])
++	}
++	pongs := make(chan string, 1000)
++	more := make(chan bool)
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		up := websocket.Upgrader{}
++		c, err := up.Upgrade(w, r, nil)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		defer c.Close()
++		c.SetPongHandler(func(s string) error { pongs <- s; return nil })
++		go func() {
++			for {
++				if _, _, err := c.ReadMessage(); err != nil {
++					return
++				}
++			}
++		}()
++		for i, m := range msgs {
++			if i%7 == 0 {
++				c.WriteControl(websocket.PingMessage, []byte("hi"), time.Now().Add(time.Second))
++			}
++			if i%5 == 0 { // fragments
++				w, _ := c.NextWriter(websocket.BinaryMessage)
++				w.Write(m)
++				w.Close()
++			} else {
++				c.WriteMessage(websocket.BinaryMessage, m)
++			}
++		}
++		// data followed by a ping must be handed out at once
++		<-more
++		c.WriteMessage(websocket.BinaryMessage, []byte("last"))
++		c.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
++		<-more
++		c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1000, ""), time.Now().Add(time.Second))
++	}))
++	defer srv.Close()
++	d := websocket.Dialer{ReadBufferSize: 32 << 10}
++	c, _, err := d.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	conn := NewConnection(c, c.RemoteAddr(), nil, 0)
++	if conn.frames = newFrameReader(c); conn.frames == nil {
++		t.Fatal("the library has changed")
++	}
++	var got bytes.Buffer
++	reads := 0
++	for got.Len() < want.Len() {
++		b := make([]byte, 1+rnd.Intn(40000))
++		n, err := conn.Read(b)
++		if err != nil {
++			t.Fatal(got.Len(), err)
++		}
++		got.Write(b[:n])
++		reads++
++	}
++	if !bytes.Equal(got.Bytes(), want.Bytes()) {
++		t.Fatal("corrupt")
++	}
++	more <- true
++	b := make([]byte, 100)
++	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
++	if n, err := conn.Read(b); err != nil || string(b[:n]) != "last" {
++		t.Fatal(string(b[:n]), err)
++	}
++	more <- true
++	if n, err := conn.Read(b); n != 0 || err != io.EOF {
++		t.Fatal(n, err)
++	}
++	if len(pongs) < 50 {
++		t.Error("pongs", len(pongs))
++	}
++	t.Log(reads, "reads")
++	conn.Close()
++}
++
++func TestFrameReaderBad(t *testing.T) {
++	for _, raw := range []string{"\x82\x81aaaab", "\xf2\x01a", "\x83\x01a", "\x89\x7e\x00\xff", "\x82\xff"} {
++		a, b := net.Pipe()
++		go func() {
++			r := make([]byte, 4096)
++			n, _ := b.Read(r)
++			key := string(r[:n])
++			key = key[strings.Index(key, "Sec-WebSocket-Key: ")+19:]
++			key = key[:strings.Index(key, "\r\n")]
++			b.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept(key) + "\r\n\r\n" + raw))
++			b.Close()
++		}()
++		d := websocket.Dialer{NetDial: func(string, string) (net.Conn, error) { return a, nil }}
++		c, _, err := d.Dial("ws://a/", nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if n, err := newFrameReader(c).Read(make([]byte, 10)); n != 0 || err == nil {
++			t.Errorf("%q: %d %v", raw, n, err)
++		}
++	}
++}
++
++func accept(key string) string {
++	h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
++	return base64.StdEncoding.EncodeToString(h[:])
++}
