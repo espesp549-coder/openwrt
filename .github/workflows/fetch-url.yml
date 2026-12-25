@@ -1,0 +1,69 @@
+name: fetch-url
+# Pull a file from any DIRECT public URL onto a GitHub runner (open internet),
+# then publish it as a Release asset so a restricted client can download it.
+# Trigger either way:
+#   A) Actions tab -> "fetch-url" -> Run workflow -> paste URL   (needs this file on default branch)
+#   B) edit fetch/urls.txt on this branch (one URL per line) and commit -> auto-runs
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Direct download URL'
+        required: true
+      name:
+        description: 'Optional filename to save as'
+        required: false
+  push:
+    paths:
+      - 'fetch/urls.txt'
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download
+        env:
+          IN_URL: ${{ github.event.inputs.url }}
+          IN_NAME: ${{ github.event.inputs.name }}
+        run: |
+          set -u
+          mkdir -p dl
+          : > /tmp/urls.txt
+          if [ -n "${IN_URL:-}" ]; then
+            printf '%s\t%s\n' "$IN_URL" "${IN_NAME:-}" >> /tmp/urls.txt
+          fi
+          if [ -f fetch/urls.txt ]; then
+            grep -vE '^[[:space:]]*(#|$)' fetch/urls.txt | while IFS= read -r u; do
+              printf '%s\t\n' "$u" >> /tmp/urls.txt
+            done
+          fi
+          i=0
+          while IFS=$'\t' read -r u nm; do
+            [ -z "$u" ] && continue
+            i=$((i+1))
+            [ -z "$nm" ] && nm="$(basename "${u%%\?*}")"
+            [ -z "$nm" ] && nm="file-$i.bin"
+            echo ">> $u  ->  $nm"
+            curl -fL --retry 5 --retry-delay 3 -A 'Mozilla/5.0' -o "dl/$nm" "$u" \
+              && echo "OK $nm ($(stat -c%s "dl/$nm") bytes)" \
+              || echo "FAILED: $u"
+          done < /tmp/urls.txt
+          echo "=== downloaded ==="; ls -la dl || true
+          ( cd dl && sha256sum * > SHA256SUMS.txt 2>/dev/null || true )
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="fetch-$(date +%s)"
+          files=$(find dl -maxdepth 1 -type f)
+          [ -z "$files" ] && { echo "no URLs to fetch yet (idle run) — nothing to publish"; exit 0; }
+          gh release create "$tag" $files -R "${{ github.repository }}" \
+            -t "$tag" -n "Auto-fetched files. Download the assets below."
+          echo "=============================================="
+          echo "RELEASE TAG: $tag"
+          gh release view "$tag" -R "${{ github.repository }}" --json assets \
+            --jq '.assets[] | "\(.name)  \(.size)B  \(.url)"'
+          echo "=============================================="
