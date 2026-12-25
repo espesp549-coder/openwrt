@@ -1,0 +1,47 @@
+== https://archive.org/download/netgearfirmwaresgpl/NTG9X50C_V12.06.03.00-opensourcefiles.tgz
+archive 291279068 bytes sha256 07487f1647fe367bdc295b5018659184535bbf7c01966cfb4b6b01e9447e40db
+/home/runner/work/openwrt/openwrt/w.sQhn/x
+GPLv2+
+GPLv2+/base-passwd-3.5.29-r1_noshadow.patch
+GPLv2+/conntrack-tools-1.0.1-r1_conntrack-tools-NULL.patch
+GPLv2+/sysvinit-2.88dsf-r14_rcS
+GPLv2+/base-passwd-3.5.29-r1_input.patch
+GPLv2+/libid3tag-0.15.1b-r7_addpkgconfig.patch
+GPLv2+/sysvinit-2.88dsf-r14_install.patch
+GPLv2+/iptables-1.6.0-r0_103-ubicom32-nattype_lib.patch
+GPLv2+/sysvinit-2.88dsf-r14_rc
+GPLv2+/base-passwd-3.5.29-r1_add-reboot-daemon-group.patch
+GPLv2+/base-passwd-3.5.29-r1_add_shutdown.patch
+GPLv2+/sysvinit-2.88dsf-r14_pidof-add-m-option.patch
+GPLv2+/base-passwd-3.5.29-r1_nobash.patch
+GPLv2+/libnfnetlink-1.0.0.tar.bz2
+GPLv2+/base-passwd-3.5.29-r1_add-sdcard-diag-groups.patch
+GPLv2+/base-passwd-3.5.29-r1_disable-docs.patch
+GPLv2+/conntrack-tools-1.0.1.tar.bz2
+GPLv2+/sysvinit-2.88dsf-r14_01_bootlogd
+GPLv2+/libid3tag-0.15.1b.tar.gz
+GPLv2+/sysvinit-2.88dsf-r14_crypt-lib.patch
+GPLv2+/libnetfilter_conntrack-0.9.1.tar.bz2
+GPLv2+/update-rc.d-0.7-r6_check-if-symlinks-are-valid.patch
+GPLv2+/update-rc.d-0.7-r6_add-verbose.patch
+GPLv2+/iproute2-3.9.0.tar.xz
+GPLv2+/sysvinit-2.88dsf-r14_bootlogd.init
+GPLv2+/kbd-2.0.2.tar.xz
+GPLv2+/base-passwd-3.5.29-r1_add-diag-user.patch
+GPLv2+/lzo-2.09-r0_acinclude.m4
+GPLv2+/base-passwd-3.5.29-r1_add-hash.patch
+GPLv2+/lzo-2.09-r0_0001-Use-memcpy-instead-of-reinventing-it.patch
+GPLv2+/base-passwd-3.5.29-r1_root-home.patch
+GPLv2+/sysvinit-2.88dsf-r14_rcS-default
+GPLv2+/libid3tag-0.15.1b-r7_obsolete_automake_macros.patch
+GPLv2+/kbd-2.0.2-r0_uclibc-stdarg.patch
+GPLv2+/iptables-1.6.0-r0_types.h-add-defines-that-are-required-for-if_packet.patch
+GPLv2+/base-passwd_3.5.29.tar.gz
+GPLv2+/lzo-2.09.tar.gz
+GPLv2+/iproute2-3.9.0-r0_configure-cross.patch
+GPLv2+/sysvinit-2.88dsf.tar.bz2
+sed: couldn't write 58 items to stdout: Broken pipe
+find: ‘standard output’: Broken pipe
+find: write error
+tree: GPLv2/linux-quic-git-invalidgit-r3_kernel.tgz.d
+RESULT: kernel tree IDENTICAL to 12.06.03.00 (52597 files)

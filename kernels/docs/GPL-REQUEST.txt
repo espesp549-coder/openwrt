@@ -1,0 +1,29 @@
+To: opensource@netgear.com
+Subject: GPL source code request: Nighthawk M1 (MR1100), firmware 12.06.11.00 and others
+
+Hello,
+
+I own a NETGEAR Nighthawk M1 mobile router (MR1100). Its firmware contains the Linux kernel (3.18.31) and other
+software licensed under the GNU General Public License, version 2.
+
+Under section 3 of the GPL v2, please send me, or publish, the complete corresponding source code of the Linux kernel
+for these firmware versions:
+
+  NTG9X50C_12.06.08.00
+  NTG9X50C_12.06.11.00
+  NTG9X50C_12.06.21.00
+  NTG9X50C_12.06.39.00
+  NTG9X50C_12.05.05.12 and 12.05.05.14
+
+Your page "NETGEAR Open Source Code for Programmers (GPL)" links NTG9X50C_V12.05.05.00-opensourcefiles.tgz for the
+MR1100. That archive is named for an older version than the firmware listed above.
+
+"Complete corresponding source code" includes, for each version:
+  - the kernel source tree with all modifications,
+  - the kernel configuration file (.config) used for the build,
+  - the scripts used to control compilation, and the name and version of the compiler.
+
+If the kernel source and configuration are the same for several versions, a written statement saying which versions
+share them is enough, with one archive for each different kernel.
+
+A download link is fine. Thank you.

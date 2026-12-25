@@ -1,0 +1,3 @@
+# variant.sh <name> <shell commands run in the tree>: an overlay on the built tree, changed and built again -> zn-<name>
+set -e; N=$1; D=$S/v/$N; mkdir -p $D/{u,w,m}; mountpoint -q $D/m || mount -t overlay o -o lowerdir=$S/q/linux-3.18.31,upperdir=$D/u,workdir=$D/w $D/m; cd $D/m; export PATH=/work/tc/bin:$PATH
+eval "$2"; rm -f include/generated/compile.h; make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- LOCALVERSION= olddefconfig >/dev/null; bash $S/bk.sh $D/m "${3:-Mon Jan 1 00:00:00 UTC 2024}" > $D/log 2>&1 || { grep -m5 error $D/log; exit 1; }; cp arch/arm/boot/zImage $S/zn-$N; cp arch/arm/boot/Image $S/in-$N; echo "$N built"

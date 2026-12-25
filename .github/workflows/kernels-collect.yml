@@ -1,0 +1,21 @@
+# Task 1a: GPL kernel trees and a look at the firmware files. Text results and diffs are committed to this branch only.
+name: kernels collect
+on:
+  push:
+    branches: [xlite-gro-kernels]
+    paths: ['kernels/ci/**', '.github/workflows/kernels-collect.yml']
+permissions:
+  contents: write
+jobs:
+  collect: # parts a (run 51173977492) and net are done; b collected its data but lost the diffs to a conflict on ref.txt
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          bash kernels/ci/gpl.sh res NTG9X50C_12.05.05.04-opensourcefiles.tgz NTG9X50C_10.20.05.02-opensourcefiles.tgz MR1100-1RDQAS_V00.09_00_-opensourcefiles.tgz NTG9X50C_10.20.05.00-opensourcefiles.tgz
+      - name: Commit the results to this branch # onto a fresh copy of the branch, so an older file cannot conflict
+        if: always()
+        run: rm -f res/ref.txt; bash kernels/dev/commit.sh res kernels/data
